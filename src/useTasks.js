@@ -9,6 +9,7 @@ export function useTasks(sticky) {
   const showCompleted = ref(true)
   const autoOpenSticky = ref(false)
   const edgeCollapse = ref(false)
+  const mainViewMode = ref('columns')
   const now = ref(Date.now())
   const error = ref('')
   const loaded = ref(false)
@@ -42,6 +43,7 @@ export function useTasks(sticky) {
       showCompleted.value = settings.showCompleted
       autoOpenSticky.value = settings.autoOpenSticky
       edgeCollapse.value = settings.edgeCollapse
+      mainViewMode.value = settings.mainViewMode
       loaded.value = true
       now.value = Date.now()
       if (error.value === '读取失败，当前内容已保留。请重试。') error.value = ''
@@ -76,7 +78,7 @@ export function useTasks(sticky) {
   })
 
   return {
-    tasks, displayTasks, showCompleted, autoOpenSticky, edgeCollapse, now, today, error, loaded, editing, refresh,
+    tasks, displayTasks, showCompleted, autoOpenSticky, edgeCollapse, mainViewMode, now, today, error, loaded, editing, refresh,
     create: text => change(() => repository.create(text)),
     edit: (task, text) => change(() => repository.edit(task, text)),
     setCompleted: (task, completed) => change(() => repository.setCompleted(task, completed)),

@@ -74,6 +74,7 @@ async function screenshot(page, name) {
 }
 const row = id => `[data-task-id="quick-note/task/${id}"]`
 const collapseButton = 'button[aria-controls="timeline-board"]'
+const settingsButton = 'button[aria-label="设置"]'
 
 try {
   await access(join(dist, 'index.html'))
@@ -145,7 +146,9 @@ try {
   await check('两个布局与初始记录正确，纯浏览器有明确宿主提示', async () => {
     assert.equal(await evaluate(main, 'document.querySelectorAll(".day-column").length'), 3)
     assert.equal(await evaluate(sticky, 'document.querySelectorAll(".day-heading").length'), 3)
-    assert.equal(await evaluate(main, 'document.querySelector(".app-footer button").disabled'), true)
+    assert.equal(await evaluate(main, `document.querySelector('${collapseButton}').disabled`), true)
+    assert.equal(await evaluate(main, `document.querySelector('${collapseButton}').nextElementSibling === document.querySelector('.app-footer ${settingsButton}')`), true)
+    assert.equal(await evaluate(main, `!!document.querySelector('.main-header ${settingsButton}')`), false)
     assert.equal(await evaluate(sticky, '!!document.querySelector(".app-footer button")'), false)
     for (const page of [main, sticky]) {
       assert.doesNotMatch(await evaluate(page, 'document.querySelector(".app-footer").textContent'), /记录日期|创建日/)
@@ -505,10 +508,17 @@ try {
     const originalBounds = await evaluate(main, buttonBounds)
     const { left, right, top, bottom } = JSON.parse(originalBounds)
     assert.ok(left > 170 && right <= 340 && top > 240 && bottom <= 480)
+    const settingsBounds = await evaluate(main, `document.querySelector('${settingsButton}').getBoundingClientRect().toJSON()`)
+    assert.ok(settingsBounds.left > right && settingsBounds.right <= 340)
+    assert.equal(settingsBounds.top, top)
     assert.ok(await evaluate(main, 'document.querySelector(".timeline-board").scrollWidth > innerWidth'))
     await evaluate(main, 'document.querySelector(".timeline-board").scrollLeft = 400')
     assert.ok(await evaluate(main, 'document.querySelector(".timeline-board").scrollLeft > 0'))
     assert.equal(await evaluate(main, buttonBounds), originalBounds)
+    await pointerClick(main, settingsButton)
+    assert.equal(await evaluate(main, 'document.querySelector(".settings-dialog").open'), true)
+    await click(main, '[aria-label="关闭设置"]')
+    await until(main, `document.activeElement === document.querySelector('${settingsButton}')`)
 
     await send('Page.bringToFront', {}, main)
     await evaluate(main, `document.querySelector(${buttonSelector}).focus()`)
@@ -545,7 +555,7 @@ try {
   })
   await check('收起时保留空的今天列和未保存的编辑草稿，退出编辑后重新判断', async () => {
     const [, , , d, , , g] = exampleTasks()
-    const button = '.app-footer button'
+    const button = collapseButton
     const editor = `${row('d')} textarea`
     const draft = '收起日期时保留的草稿'
     await evaluate(main, `window.testHost.reset(${JSON.stringify([d, g])})`)
@@ -564,6 +574,102 @@ try {
     await click(main, button)
     assert.equal(await evaluate(main, 'document.querySelectorAll(".day-column").length'), 3)
     assert.equal(await evaluate(main, `document.querySelector('${row('d')} .task-text').textContent`), d.text)
+  })
+  await check('主界面可切换时间线模式并与设置同步，刷新持久化，快贴保持不变', async () => {
+    await send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 680, deviceScaleFactor: 1, mobile: false }, main)
+    const records = exampleTasks()
+    await evaluate(main, `window.testHost.reset(${JSON.stringify(records)})`)
+    await until(main, 'document.querySelectorAll(".day-column").length === 3')
+    assert.equal(await evaluate(main, 'document.querySelector(".view-tab[title=按日分列]").getAttribute("aria-pressed")'), 'true')
+    assert.equal(await evaluate(main, 'document.querySelector(".view-tab[title=时间线模式]").getAttribute("aria-pressed")'), 'false')
+    await click(main, '.view-tab[title="时间线模式"]')
+    await until(main, '!!document.querySelector("#focus-timeline-board")')
+    assert.equal(await evaluate(main, '!!document.querySelector("#timeline-board")'), false)
+    assert.equal(await evaluate(main, `!!document.querySelector('${collapseButton}')`), false)
+    assert.deepEqual(
+      await evaluate(main, 'Array.from(document.querySelectorAll(".focus-pane .task-row"), node => node.dataset.taskId.replace("quick-note/task/", ""))'),
+      ['a', 'b', 'd', 'f'],
+    )
+    assert.deepEqual(
+      await evaluate(main, 'Array.from(document.querySelectorAll(".completed-timeline-pane .task-row"), node => node.dataset.taskId.replace("quick-note/task/", ""))'),
+      ['c', 'e', 'g'],
+    )
+    assert.equal(await evaluate(main, 'document.querySelector(".focus-pane .pane-header p").textContent'), '按建立日期排列')
+    assert.equal(await evaluate(main, 'document.querySelector(".completed-timeline-pane .pane-header p").textContent'), '按完成日期排列')
+    assert.equal(await evaluate(main, 'document.querySelectorAll(".focus-pane .timeline-pane-day").length'), 3)
+    assert.equal(await evaluate(main, 'document.querySelector(".focus-pane .timeline-pane-day .day-heading span").textContent'), '今天')
+    assert.match(await evaluate(main, 'document.querySelectorAll(".focus-pane .timeline-pane-day .day-heading small")[0].textContent'), /^\d{2}\.\d{2} · 周/)
+    assert.match(await evaluate(main, 'document.querySelectorAll(".focus-pane .timeline-pane-day .day-heading small")[2].textContent'), /^周[一二三四五六日]$/)
+    assert.equal(await evaluate(main, 'document.querySelector(".completed-timeline-pane .timeline-pane-day .day-heading span").textContent'), '今天完成')
+    assert.match(await evaluate(main, 'document.querySelectorAll(".completed-timeline-pane .timeline-pane-day .day-heading small")[2].textContent'), /^周[一二三四五六日]$/)
+    assert.equal(await evaluate(main, 'document.querySelectorAll(".focus-pane .task-meta").length'), 0)
+    assert.match(await evaluate(main, `document.querySelector('.completed-timeline-pane ${row('c')} .task-meta').textContent`), /^\d{2}\.\d{2} 建立$/)
+    assert.match(await evaluate(main, `document.querySelector('.completed-timeline-pane ${row('g')} .task-meta').textContent`), /^\d{2}\.\d{2} 建立$/)
+    assert.equal(await evaluate(sticky, 'document.querySelectorAll(".task-meta").length'), 0)
+    assert.equal(await evaluate(sticky, 'document.querySelectorAll(".day-heading").length'), 3)
+    await screenshot(main, 'timeline-mode')
+
+    await click(main, settingsButton)
+    assert.equal(await evaluate(main, 'document.querySelector("input[name=mainViewMode][value=timeline]").checked'), true)
+    await evaluate(main, 'window.testHost.failSettingsNext = true')
+    await click(main, 'input[name="mainViewMode"][value="columns"]')
+    assert.equal(await evaluate(main, 'document.querySelector("input[name=mainViewMode][value=timeline]").checked'), true)
+    await click(main, 'input[name="mainViewMode"][value="columns"]')
+    assert.equal(await evaluate(main, '!!document.querySelector("#timeline-board")'), true)
+    await click(main, 'input[name="mainViewMode"][value="timeline"]')
+    await click(main, '[aria-label="关闭设置"]')
+    await send('Page.reload', {}, main)
+    await until(main, '!!document.querySelector("#focus-timeline-board")')
+    assert.equal(await evaluate(main, 'document.querySelector(".view-tab[title=时间线模式]").getAttribute("aria-pressed")'), 'true')
+  })
+  await check('时间线模式跨日完成保留原创建日并移至今天完成组顶，取消勾选回到待办', async () => {
+    const beforeDay = await evaluate(main, `window.utools.db.get('quick-note/task/f').createdDay`)
+    const today = await evaluate(main, `(() => { const d = new Date(); return \`\${d.getFullYear()}-\${String(d.getMonth() + 1).padStart(2, '0')}-\${String(d.getDate()).padStart(2, '0')}\`; })()`)
+    assert.notEqual(beforeDay, today)
+    await click(main, `.focus-pane ${row('f')} .task-checkbox`)
+    await until(main, `!document.querySelector('.focus-pane ${row('f')}') && !!document.querySelector('.completed-timeline-pane ${row('f')}')`)
+    assert.equal(await evaluate(main, `window.utools.db.get('quick-note/task/f').createdDay`), beforeDay)
+    const firstDoneToday = await evaluate(main, `document.querySelector('.completed-timeline-pane .timeline-pane-day[data-day="${today}"] .task-row').dataset.taskId`)
+    assert.equal(firstDoneToday, 'quick-note/task/f')
+    assert.equal(await evaluate(main, `document.querySelector('.completed-timeline-pane ${row('f')} .task-meta').textContent`), `${beforeDay.slice(5, 7)}.${beforeDay.slice(8, 10)} 建立`)
+    await click(main, `.completed-timeline-pane ${row('f')} .task-checkbox`)
+    await until(main, `!!document.querySelector('.focus-pane ${row('f')}') && !document.querySelector('.completed-timeline-pane ${row('f')}')`)
+  })
+  await check('时间线模式行内编辑时，后台完成或恢复不卸载编辑器、不丢草稿且不重复显示', async () => {
+    await click(main, `.focus-pane ${row('d')} .task-text`)
+    await fill(main, `.focus-pane ${row('d')} textarea`, '左栏编辑中的未保存草稿')
+    await click(sticky, `${row('d')} .task-checkbox`)
+    await until(main, `window.utools.db.get('quick-note/task/d').completedAt !== null`)
+    assert.equal(await evaluate(main, `document.querySelector('.focus-pane ${row('d')} textarea').value`), '左栏编辑中的未保存草稿')
+    assert.equal(await evaluate(main, `document.querySelectorAll('${row('d')}').length`), 1)
+    await press(main, `.focus-pane ${row('d')} textarea`, 'Escape')
+    await until(main, `!!document.querySelector('.completed-timeline-pane ${row('d')}') && !document.querySelector('.focus-pane ${row('d')}')`)
+
+    await click(main, `.completed-timeline-pane ${row('e')} .task-text`)
+    await fill(main, `.completed-timeline-pane ${row('e')} textarea`, '右栏编辑中的未保存草稿')
+    await click(sticky, `${row('e')} .task-checkbox`)
+    await until(main, `window.utools.db.get('quick-note/task/e').completedAt === null`)
+    assert.equal(await evaluate(main, `document.querySelector('.completed-timeline-pane ${row('e')} textarea').value`), '右栏编辑中的未保存草稿')
+    assert.equal(await evaluate(main, `document.querySelectorAll('${row('e')}').length`), 1)
+    await press(main, `.completed-timeline-pane ${row('e')} textarea`, 'Escape')
+    await until(main, `!!document.querySelector('.focus-pane ${row('e')}') && !document.querySelector('.completed-timeline-pane ${row('e')}')`)
+  })
+  await check('时间线模式跨年建立日期含年份，窄窗口单列排布且无横向溢出', async () => {
+    const crossYear = [
+      ...exampleTasks(),
+      { _id: 'quick-note/task/old-year-open', _rev: '1-test', text: '去年遗留的待办事项', createdAt: new Date(2025, 11, 30, 10).getTime(), createdDay: '2025-12-30', completedAt: null },
+      { _id: 'quick-note/task/old-year-done', _rev: '1-test', text: '去年建立今天完成的事项', createdAt: new Date(2025, 11, 28, 10).getTime(), createdDay: '2025-12-28', completedAt: Date.now() - 1000 },
+    ]
+    await evaluate(main, `window.testHost.reset(${JSON.stringify(crossYear)})`)
+    await click(main, '.view-tab[title="时间线模式"]')
+    await until(main, '!!document.querySelector("#focus-timeline-board")')
+    assert.equal(await evaluate(main, 'document.querySelector(".focus-pane .timeline-pane-day[data-day=\\"2025-12-30\\"] .day-heading span").textContent'), '2025 年 12 月 30 日')
+    assert.equal(await evaluate(main, `document.querySelectorAll('.focus-pane .task-meta').length`), 0)
+    assert.equal(await evaluate(main, `document.querySelector('.completed-timeline-pane ${row('old-year-done')} .task-meta').textContent`), '2025.12.28 建立')
+    await send('Emulation.setDeviceMetricsOverride', { width: 340, height: 480, deviceScaleFactor: 1, mobile: false }, main)
+    assert.equal(await evaluate(main, 'document.documentElement.scrollWidth <= innerWidth'), true)
+    assert.equal(await evaluate(main, 'document.querySelector(".focus-pane").getBoundingClientRect().bottom <= document.querySelector(".completed-timeline-pane").getBoundingClientRect().top'), true)
+    await screenshot(main, 'timeline-mode-narrow')
   })
   assert.deepEqual(runtimeErrors, [], '浏览器不应出现未捕获异常或 Vue 错误')
   await writeFile(join(artifacts, 'browser-check.json'), JSON.stringify({ testedAt: new Date().toISOString(), environment: 'Headless Chrome; mocked uTools storage and IPC, no live host data', passed: results, runtimeErrors }, null, 2))

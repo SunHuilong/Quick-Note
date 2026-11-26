@@ -3,7 +3,7 @@ import { computed, nextTick, onUnmounted, ref } from 'vue'
 import { HIDE_DELAY, submitsText } from '../domain.js'
 import Icon from './Icon.vue'
 
-const props = defineProps({ task: { type: Object, required: true }, actions: { type: Object, required: true }, hideCompleted: Boolean, now: Number })
+const props = defineProps({ task: { type: Object, required: true }, actions: { type: Object, required: true }, hideCompleted: Boolean, now: Number, meta: { type: String, default: '' } })
 const editing = ref(false)
 const draft = ref('')
 const original = ref(null)
@@ -120,6 +120,7 @@ onUnmounted(() => {
       <div class="task-content">
         <textarea v-if="editing" ref="editor" v-model="draft" class="task-editor" aria-label="编辑任务内容，Enter 或离开编辑框保存，Esc 取消" rows="1" @input="resizeEditor" @keydown="keydown" @blur="blur" @compositionstart="compositionStart" @compositionend="compositionEnd" />
         <button v-else ref="textButton" class="task-text" :title="'点击编辑'" @click="beginEdit">{{ task.text }}</button>
+        <small v-if="meta && !editing" class="task-meta">{{ meta }}</small>
         <small v-if="pendingHide && !editing" class="hide-hint">即将隐藏，取消勾选可恢复</small>
       </div>
       <button v-if="!editing" class="icon-button task-more" :aria-label="`任务操作：${task.text}`" :aria-expanded="menu" title="任务操作" @click="menu = !menu; confirming = false"><Icon name="more" /></button>

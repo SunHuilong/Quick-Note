@@ -14,10 +14,21 @@ export function dayLabel(day, now = Date.now()) {
   return `${year === String(new Date(now).getFullYear()) ? '' : `${year} 年 `}${Number(month)} 月 ${Number(date)} 日`
 }
 
-export function dayDetail(day) {
+export function dayDetail(day, now = Date.now()) {
   const [year, month, date] = day.split('-').map(Number)
   const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'short' }).format(new Date(year, month - 1, date))
-  return `${String(month).padStart(2, '0')}.${String(date).padStart(2, '0')} · ${weekday}`
+  const yesterday = new Date(now)
+  yesterday.setDate(yesterday.getDate() - 1)
+  if (day === localDay(now) || day === localDay(yesterday)) {
+    return `${String(month).padStart(2, '0')}.${String(date).padStart(2, '0')} · ${weekday}`
+  }
+  return weekday
+}
+
+export function createdDateLabel(day, now = Date.now()) {
+  const [year, month, date] = day.split('-')
+  const prefix = year === String(new Date(now).getFullYear()) ? '' : `${year}.`
+  return `${prefix}${month}.${date} 建立`
 }
 
 export function groupTasks(tasks, today, includeToday = false) {
@@ -30,6 +41,39 @@ export function groupTasks(tasks, today, includeToday = false) {
     day,
     tasks: items.sort((a, b) => a.createdAt - b.createdAt || a._id.localeCompare(b._id)),
   }))
+}
+
+export function partitionTimelineTasks(tasks, editing = new Map()) {
+  const pendingGroups = new Map()
+  const completedGroups = new Map()
+  for (const task of tasks) {
+    const anchor = editing.get(task._id)
+    const effectiveCompletedAt = anchor ? anchor.completedAt : task.completedAt
+    if (effectiveCompletedAt === null) {
+      if (!pendingGroups.has(task.createdDay)) pendingGroups.set(task.createdDay, [])
+      pendingGroups.get(task.createdDay).push(task)
+    } else {
+      const day = localDay(effectiveCompletedAt)
+      if (!completedGroups.has(day)) completedGroups.set(day, [])
+      completedGroups.get(day).push({ task, sortCompletedAt: effectiveCompletedAt })
+    }
+  }
+  return {
+    pending: [...pendingGroups]
+      .sort(([a], [b]) => b.localeCompare(a))
+      .map(([day, items]) => ({
+        day,
+        tasks: items.toSorted((a, b) => a.createdAt - b.createdAt || a._id.localeCompare(b._id)),
+      })),
+    completed: [...completedGroups]
+      .sort(([a], [b]) => b.localeCompare(a))
+      .map(([day, items]) => ({
+        day,
+        tasks: items
+          .toSorted((a, b) => b.sortCompletedAt - a.sortCompletedAt || a.task.createdAt - b.task.createdAt || a.task._id.localeCompare(b.task._id))
+          .map(item => item.task),
+      })),
+  }
 }
 
 export function visibleOnSticky(task, showCompleted, now) {

@@ -2,6 +2,14 @@ import { localDay } from './domain.js'
 
 export const TASK_PREFIX = 'quick-note/task/'
 export const SETTINGS_KEY = 'quick-note/settings'
+const BOOLEAN_SETTINGS = new Set(['showCompleted', 'autoOpenSticky', 'edgeCollapse'])
+const MAIN_VIEW_MODES = new Set(['columns', 'timeline'])
+
+function validSetting(key, value) {
+  if (BOOLEAN_SETTINGS.has(key)) return typeof value === 'boolean'
+  if (key === 'mainViewMode') return MAIN_VIEW_MODES.has(value)
+  return false
+}
 
 function cleanText(text) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('先写点内容再保存。')
@@ -69,13 +77,13 @@ export function createRepository(utools, { now = Date.now, uuid = () => crypto.r
         showCompleted: settings?.showCompleted !== false,
         autoOpenSticky: settings?.autoOpenSticky === true,
         edgeCollapse: settings?.edgeCollapse === true,
+        mainViewMode: settings?.mainViewMode === 'timeline' ? 'timeline' : 'columns',
       }
     },
     saveSettings(patch) {
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('设置无效。')
       const entries = Object.entries(patch)
-      if (!entries.length || entries.some(([key, value]) =>
-        !['showCompleted', 'autoOpenSticky', 'edgeCollapse'].includes(key) || typeof value !== 'boolean')) {
+      if (!entries.length || entries.some(([key, value]) => !validSetting(key, value))) {
         throw new Error('设置无效。')
       }
       const current = utools.dbStorage.getItem(SETTINGS_KEY)
