@@ -1,5 +1,8 @@
 export const HIDE_DELAY = 5000
 
+const weekdayFormatter = new Intl.DateTimeFormat('zh-CN', { weekday: 'short' })
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+
 export function localDay(value = Date.now()) {
   const date = new Date(value)
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
@@ -16,7 +19,7 @@ export function dayLabel(day, now = Date.now()) {
 
 export function dayDetail(day, now = Date.now()) {
   const [year, month, date] = day.split('-').map(Number)
-  const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'short' }).format(new Date(year, month - 1, date))
+  const weekday = weekdayFormatter.format(new Date(year, month - 1, date))
   const yesterday = new Date(now)
   yesterday.setDate(yesterday.getDate() - 1)
   if (day === localDay(now) || day === localDay(yesterday)) {
@@ -37,9 +40,9 @@ export function groupTasks(tasks, today, includeToday = false) {
     if (!groups.has(task.createdDay)) groups.set(task.createdDay, [])
     groups.get(task.createdDay).push(task)
   }
-  return [...groups].sort(([a], [b]) => b.localeCompare(a)).map(([day, items]) => ({
+  return [...groups].sort(([a], [b]) => cmp(b, a)).map(([day, items]) => ({
     day,
-    tasks: items.sort((a, b) => a.createdAt - b.createdAt || a._id.localeCompare(b._id)),
+    tasks: items.sort((a, b) => a.createdAt - b.createdAt || cmp(a._id, b._id)),
   }))
 }
 
@@ -60,17 +63,17 @@ export function partitionTimelineTasks(tasks, editing = new Map()) {
   }
   return {
     pending: [...pendingGroups]
-      .sort(([a], [b]) => b.localeCompare(a))
+      .sort(([a], [b]) => cmp(b, a))
       .map(([day, items]) => ({
         day,
-        tasks: items.toSorted((a, b) => a.createdAt - b.createdAt || a._id.localeCompare(b._id)),
+        tasks: items.toSorted((a, b) => a.createdAt - b.createdAt || cmp(a._id, b._id)),
       })),
     completed: [...completedGroups]
-      .sort(([a], [b]) => b.localeCompare(a))
+      .sort(([a], [b]) => cmp(b, a))
       .map(([day, items]) => ({
         day,
         tasks: items
-          .toSorted((a, b) => b.sortCompletedAt - a.sortCompletedAt || a.task.createdAt - b.task.createdAt || a.task._id.localeCompare(b.task._id))
+          .toSorted((a, b) => b.sortCompletedAt - a.sortCompletedAt || a.task.createdAt - b.task.createdAt || cmp(a.task._id, b.task._id))
           .map(item => item.task),
       })),
   }

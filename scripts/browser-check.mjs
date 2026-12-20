@@ -6,6 +6,7 @@ import { readFile, writeFile, mkdir, mkdtemp, rm, access } from 'node:fs/promise
 import { tmpdir } from 'node:os'
 import { resolve, join, extname, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { localDay } from '../src/domain.js'
 import { installBrowserHost, exampleTasks } from '../tests/browser-host.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -75,6 +76,23 @@ async function screenshot(page, name) {
 const row = id => `[data-task-id="quick-note/task/${id}"]`
 const collapseButton = 'button[aria-controls="timeline-board"]'
 const settingsButton = 'button[aria-label="设置"]'
+function parseRgba(color) {
+  const match = color?.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/)
+  assert.ok(match, `无法解析颜色值：${color}`)
+  return { r: Number(match[1]), g: Number(match[2]), b: Number(match[3]), a: match[4] === undefined ? 1 : Number(match[4]) }
+}
+function relativeLuminance({ r, g, b }) {
+  const channel = value => {
+    const srgb = value / 255
+    return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+function contrastRatio(fg, bg) {
+  const l1 = relativeLuminance(fg)
+  const l2 = relativeLuminance(bg)
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+}
 
 try {
   await access(join(dist, 'index.html'))
@@ -94,12 +112,19 @@ try {
   await once(server, 'listening')
   const origin = `http://127.0.0.1:${server.address().port}`
   const candidates = [
+    process.env.CHROME_PATH,
+    process.env.BROWSER_PATH,
     'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Google/Chrome/Application/chrome.exe') : null,
     'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-  ]
+    'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+  ].filter(Boolean)
   let executable
   for (const candidate of candidates) { try { await access(candidate); executable = candidate; break } catch {} }
-  if (!executable) throw new Error('浏览器自检需要已安装的 Chrome 或 Edge。')
+  if (!executable) throw new Error('浏览器自检需要已安装的 Chrome 或 Edge，也可通过 CHROME_PATH 或 BROWSER_PATH 指定可执行文件路径。')
   browser = spawn(executable, [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
     '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
@@ -132,6 +157,7 @@ try {
     await send('Runtime.enable', {}, sessionId)
     await send('Page.enable', {}, sessionId)
     await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, sessionId)
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] }, sessionId)
     if (mock) await send('Page.addScriptToEvaluateOnNewDocument', { source: `(${installBrowserHost.toString()})(${JSON.stringify(exampleTasks())})` }, sessionId)
     await send('Page.navigate', { url: `${origin}/index.html${sticky ? '?view=sticky' : ''}` }, sessionId)
     await until(sessionId, mock ? '!!document.querySelector(".composer textarea") && !document.querySelector(".composer textarea").disabled' : '!!document.querySelector(".unsupported")')
@@ -278,14 +304,14 @@ try {
     await fill(sticky, '.composer textarea', '')
     await sleep(240)
     assert.equal(await evaluate(sticky, 'window.testHost.windowEvents.length'), 0)
-    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }, sticky)
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }, { name: 'prefers-reduced-motion', value: 'reduce' }] }, sticky)
     await evaluate(sticky, 'document.querySelector(".composer textarea").dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }))')
     await until(sticky, 'window.quickNote.getWindowState().phase === "collapsed"')
     assert.equal(await evaluate(sticky, 'window.testHost.interaction.reducedMotion'), true)
     await evaluate(sticky, 'document.documentElement.dispatchEvent(new PointerEvent("pointerenter"))')
     await until(sticky, 'window.quickNote.getWindowState().phase === "expanded"')
     await evaluate(sticky, 'window.testHost.dock(null)')
-    await send('Emulation.setEmulatedMedia', { features: [] }, sticky)
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] }, sticky)
   })
   await check('实际鼠标移出和移入页面边缘，只用指针事件也能收起与展开', async () => {
     await send('Page.bringToFront', {}, sticky)
@@ -442,7 +468,7 @@ try {
     const records = Array.from({ length: 1000 }, (_, index) => {
       const date = new Date()
       date.setDate(date.getDate() - index % 90)
-      return { _id: `quick-note/task/load-${index}`, _rev: '1-test', text: `性能自检记录 ${index}，确认多日列表滚动与长文字换行。`, createdAt: date.getTime() + index, createdDay: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`, completedAt: null }
+      return { _id: `quick-note/task/load-${index}`, _rev: '1-test', text: `性能自检记录 ${index}，确认多日列表滚动与长文字换行。`, createdAt: date.getTime() + index, createdDay: localDay(date), completedAt: null }
     })
     const start = performance.now()
     await evaluate(main, `window.testHost.reset(${JSON.stringify(records)})`)
@@ -624,7 +650,7 @@ try {
   })
   await check('时间线模式跨日完成保留原创建日并移至今天完成组顶，取消勾选回到待办', async () => {
     const beforeDay = await evaluate(main, `window.utools.db.get('quick-note/task/f').createdDay`)
-    const today = await evaluate(main, `(() => { const d = new Date(); return \`\${d.getFullYear()}-\${String(d.getMonth() + 1).padStart(2, '0')}-\${String(d.getDate()).padStart(2, '0')}\`; })()`)
+    const today = localDay()
     assert.notEqual(beforeDay, today)
     await click(main, `.focus-pane ${row('f')} .task-checkbox`)
     await until(main, `!document.querySelector('.focus-pane ${row('f')}') && !!document.querySelector('.completed-timeline-pane ${row('f')}')`)
@@ -670,6 +696,316 @@ try {
     assert.equal(await evaluate(main, 'document.documentElement.scrollWidth <= innerWidth'), true)
     assert.equal(await evaluate(main, 'document.querySelector(".focus-pane").getBoundingClientRect().bottom <= document.querySelector(".completed-timeline-pane").getBoundingClientRect().top'), true)
     await screenshot(main, 'timeline-mode-narrow')
+  })
+  await check('切换显示模式时存在编辑错误的行会干净卸载，删除后不残留幽灵行', async () => {
+    await send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 680, deviceScaleFactor: 1, mobile: false }, main)
+    await evaluate(main, `window.testHost.reset(${JSON.stringify(exampleTasks())})`)
+    await until(main, '!!document.querySelector("#timeline-board") && document.querySelectorAll(".day-column").length === 3')
+
+    await click(main, `${row('d')} .task-text`)
+    await fill(main, `${row('d')} textarea`, '   ')
+    await press(main, `${row('d')} textarea`, 'Enter')
+    assert.equal(await evaluate(main, `!!document.querySelector('${row('d')} textarea')`), true)
+    assert.match(await evaluate(main, `document.querySelector('${row('d')} .inline-error').textContent`), /写点内容/)
+    await click(main, '.view-tab[title="时间线模式"]')
+    await until(main, '!!document.querySelector("#focus-timeline-board")')
+    assert.equal(await evaluate(main, `!!document.querySelector('${row('d')} textarea')`), false)
+    await click(main, `.focus-pane ${row('d')} .task-more`)
+    await click(main, `.focus-pane ${row('d')} .row-actions .danger`)
+    await click(main, `.focus-pane ${row('d')} .delete-confirm .danger`)
+    await until(main, `!document.querySelector('${row('d')}')`)
+    assert.equal(await evaluate(main, `window.utools.db.get('quick-note/task/d')`), null)
+    assert.equal(await evaluate(main, `document.querySelectorAll('${row('d')}').length`), 0)
+
+    await click(main, `.focus-pane ${row('f')} .task-text`)
+    await fill(main, `.focus-pane ${row('f')} textarea`, '   ')
+    await press(main, `.focus-pane ${row('f')} textarea`, 'Enter')
+    assert.equal(await evaluate(main, `!!document.querySelector('.focus-pane ${row('f')} textarea')`), true)
+    assert.match(await evaluate(main, `document.querySelector('.focus-pane ${row('f')} .inline-error').textContent`), /写点内容/)
+    await click(main, '.view-tab[title="按日分列"]')
+    await until(main, '!!document.querySelector("#timeline-board")')
+    assert.equal(await evaluate(main, `!!document.querySelector('${row('f')} textarea')`), false)
+    await click(main, `${row('f')} .task-more`)
+    await click(main, `${row('f')} .row-actions .danger`)
+    await click(main, `${row('f')} .delete-confirm .danger`)
+    await until(main, `!document.querySelector('${row('f')}')`)
+    assert.equal(await evaluate(main, `window.utools.db.get('quick-note/task/f')`), null)
+    assert.equal(await evaluate(main, `document.querySelectorAll('${row('f')}').length`), 0)
+  })
+  await check('信息提示与错误提示分离且可关闭，错误提示仍支持重试与关闭', async () => {
+    await evaluate(main, `window.testHost.reportNotice('这条边缘连接其他屏幕或被任务栏占用，快贴保持展开。')`)
+    await until(main, '!!document.querySelector(".global-notice[role=status]")')
+    assert.match(await evaluate(main, 'document.querySelector(".global-notice[role=status]").textContent'), /快贴保持展开/)
+    assert.equal(await evaluate(main, '!!document.querySelector(".global-error")'), false)
+    await click(main, '.global-notice[role="status"] button')
+    await until(main, '!document.querySelector(".global-notice")')
+
+    await evaluate(sticky, `window.testHost.reportNotice('快贴边缘保持展开。')`)
+    await until(sticky, '!!document.querySelector(".global-notice[role=status]")')
+    assert.equal(await evaluate(sticky, '!!document.querySelector(".global-error")'), false)
+    await click(sticky, '.global-notice[role="status"] button')
+    await until(sticky, '!document.querySelector(".global-notice")')
+
+    await evaluate(main, `window.testHost.taskReads = 0; window.testHost.reportError('测试错误提示')`)
+    await until(main, '!!document.querySelector(".global-error")')
+    assert.equal(await evaluate(main, '!!document.querySelector(".global-notice")'), false)
+    assert.ok(await evaluate(main, 'document.querySelectorAll(".global-error button").length >= 2'))
+    await click(main, '.global-error button:last-of-type')
+    await until(main, '!document.querySelector(".global-error")')
+    assert.equal(await evaluate(main, 'window.testHost.taskReads'), 0)
+
+    await evaluate(main, `window.testHost.taskReads = 0; window.testHost.reportError('可重试的错误提示')`)
+    await until(main, '!!document.querySelector(".global-error")')
+    await click(main, '.global-error button')
+    await until(main, '!document.querySelector(".global-error")')
+    assert.ok(await evaluate(main, 'window.testHost.taskReads >= 1'))
+  })
+  await check('设置弹窗点击遮罩关闭，任务菜单支持 Esc 与外部点击关闭，删除确认阻止快贴收起', async () => {
+    await evaluate(main, `window.testHost.reset(${JSON.stringify(exampleTasks())})`)
+    await until(main, '!!document.querySelector("#timeline-board")')
+    await until(sticky, `!!document.querySelector('${row('a')}')`)
+
+    await send('Page.bringToFront', {}, main)
+    await click(main, settingsButton)
+    assert.equal(await evaluate(main, 'document.querySelector(".settings-dialog").open'), true)
+    await pointerClick(main, '#settings-title')
+    assert.equal(await evaluate(main, 'document.querySelector(".settings-dialog").open'), true)
+    const dialogRect = await evaluate(main, 'document.querySelector(".settings-dialog").getBoundingClientRect().toJSON()')
+    const backdropPoint = { x: Math.max(4, Math.floor(dialogRect.left / 2)), y: Math.max(4, Math.floor(dialogRect.top / 2)) }
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...backdropPoint, button: 'left', clickCount: 1 }, main)
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...backdropPoint, button: 'left', clickCount: 1 }, main)
+    await until(main, '!document.querySelector(".settings-dialog").open')
+
+    await send('Page.bringToFront', {}, sticky)
+    await pointerClick(sticky, `${row('a')} .task-more`)
+    assert.equal(await evaluate(sticky, `!!document.querySelector('${row('a')} .row-actions')`), true)
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, sticky)
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, sticky)
+    await until(sticky, `!document.querySelector('${row('a')} .row-actions')`)
+
+    await pointerClick(sticky, `${row('a')} .task-more`)
+    assert.equal(await evaluate(sticky, `!!document.querySelector('${row('a')} .row-actions')`), true)
+    await pointerClick(sticky, '.app-footer')
+    await until(sticky, `!document.querySelector('${row('a')} .row-actions')`)
+
+    await evaluate(sticky, 'window.testHost.dock("right"); window.testHost.windowEvents = []')
+    await pointerClick(sticky, `${row('a')} .task-more`)
+    await click(sticky, `${row('a')} .row-actions .danger`)
+    await until(sticky, `!!document.querySelector('${row('a')} .delete-confirm')`)
+    assert.equal(await evaluate(sticky, 'window.testHost.interaction.busy'), true)
+    await evaluate(sticky, 'window.testHost.windowEvents = []; document.documentElement.dispatchEvent(new PointerEvent("pointerleave"))')
+    await sleep(240)
+    assert.equal(await evaluate(sticky, 'window.testHost.windowEvents.length'), 0)
+    assert.equal(await evaluate(sticky, 'window.quickNote.getWindowState().phase'), 'expanded')
+
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, sticky)
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, sticky)
+    await until(sticky, `!document.querySelector('${row('a')} .delete-confirm')`)
+    await until(sticky, 'window.quickNote.getWindowState().phase === "collapsed"')
+    await evaluate(sticky, 'document.documentElement.dispatchEvent(new PointerEvent("pointerenter"))')
+    await until(sticky, 'window.quickNote.getWindowState().phase === "expanded"')
+    await evaluate(sticky, 'window.testHost.dock(null)')
+  })
+  await check('深色模式切换配色清晰且无溢出，切回浅色后完整恢复', async () => {
+    await send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 680, deviceScaleFactor: 1, mobile: false }, main)
+    await send('Emulation.setDeviceMetricsOverride', { width: 340, height: 480, deviceScaleFactor: 1, mobile: false }, sticky)
+    await evaluate(main, `window.testHost.reset(${JSON.stringify(exampleTasks())})`)
+    await until(main, '!!document.querySelector("#timeline-board")')
+    await until(sticky, `!!document.querySelector('${row('a')}')`)
+
+    const lightMainBg = await evaluate(main, 'getComputedStyle(document.documentElement).backgroundColor')
+    const lightStickyBg = await evaluate(sticky, 'getComputedStyle(document.querySelector(".sticky-app")).backgroundColor')
+    assert.equal(lightStickyBg, 'rgba(248, 249, 254, 0.75)')
+
+    for (const view of [main, sticky]) {
+      await send('Page.bringToFront', {}, view)
+      await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }, view)
+      await until(view, 'window.quickNote.isDark() === true && document.documentElement.classList.contains("dark-theme")')
+    }
+
+    const darkMain = await evaluate(main, `(() => ({
+      bg: getComputedStyle(document.documentElement).backgroundColor,
+      todayBg: getComputedStyle(document.querySelector('.today-column')).backgroundColor,
+      text: getComputedStyle(document.querySelector('.today-column .task-row:not(.completed) .task-text')).color,
+      footer: getComputedStyle(document.querySelector('.app-footer')).color,
+      overflow: document.documentElement.scrollWidth > innerWidth,
+    }))()`)
+    assert.notEqual(darkMain.bg, lightMainBg)
+    assert.equal(darkMain.overflow, false)
+    assert.ok(relativeLuminance(parseRgba(darkMain.bg)) < 0.15, `深色模式主背景偏亮：${darkMain.bg}`)
+    assert.ok(relativeLuminance(parseRgba(darkMain.todayBg)) < 0.18, `深色模式今日列背景偏亮：${darkMain.todayBg}`)
+    assert.ok(contrastRatio(parseRgba(darkMain.text), parseRgba(darkMain.todayBg)) >= 4.5, `深色模式正文对比度不足：${darkMain.text} / ${darkMain.todayBg}`)
+    assert.ok(contrastRatio(parseRgba(darkMain.footer), parseRgba(darkMain.bg)) >= 4.5, `深色模式页脚对比度不足：${darkMain.footer} / ${darkMain.bg}`)
+    await screenshot(main, 'timeline-dark')
+
+    await click(main, '.view-tab[title="时间线模式"]')
+    await until(main, '!!document.querySelector("#focus-timeline-board")')
+    const darkTimeline = await evaluate(main, `(() => ({
+      focusBg: getComputedStyle(document.querySelector('.focus-pane')).backgroundColor,
+      completedBg: getComputedStyle(document.querySelector('.completed-timeline-pane')).backgroundColor,
+      overflow: document.documentElement.scrollWidth > innerWidth,
+    }))()`)
+    assert.equal(darkTimeline.overflow, false)
+    assert.ok(relativeLuminance(parseRgba(darkTimeline.focusBg)) < 0.18, `深色时间线左栏背景偏亮：${darkTimeline.focusBg}`)
+    assert.ok(relativeLuminance(parseRgba(darkTimeline.completedBg)) < 0.18, `深色时间线右栏背景偏亮：${darkTimeline.completedBg}`)
+    await screenshot(main, 'timeline-mode-dark')
+
+    const darkSticky = await evaluate(sticky, `(() => ({
+      bg: getComputedStyle(document.querySelector('.sticky-app')).backgroundColor,
+      text: getComputedStyle(document.querySelector('.task-row:not(.completed) .task-text')).color,
+      footer: getComputedStyle(document.querySelector('.app-footer')).color,
+      overflow: document.documentElement.scrollWidth > innerWidth,
+    }))()`)
+    const darkStickyBg = parseRgba(darkSticky.bg)
+    assert.notEqual(darkSticky.bg, lightStickyBg)
+    assert.equal(darkSticky.overflow, false)
+    assert.ok(darkStickyBg.a > 0.5 && darkStickyBg.a < 1, `深色毛玻璃覆盖层应保持半透明：${darkSticky.bg}`)
+    assert.ok(relativeLuminance(darkStickyBg) < 0.15, `深色快贴覆盖层偏亮：${darkSticky.bg}`)
+    assert.ok(contrastRatio(parseRgba(darkSticky.text), darkStickyBg) >= 4.5, `深色快贴正文对比度不足：${darkSticky.text} / ${darkSticky.bg}`)
+    assert.ok(contrastRatio(parseRgba(darkSticky.footer), darkStickyBg) >= 4.5, `深色快贴页脚对比度不足：${darkSticky.footer} / ${darkSticky.bg}`)
+    await screenshot(sticky, 'sticky-dark')
+
+    await evaluate(sticky, 'window.testHost.setAppearance({ acrylic: false, reason: "当前环境不支持毛玻璃，已使用实色背景。" })')
+    const darkStickySolid = parseRgba(await evaluate(sticky, 'getComputedStyle(document.querySelector(".sticky-app")).backgroundColor'))
+    assert.equal(darkStickySolid.a, 1)
+    assert.ok(relativeLuminance(darkStickySolid) < 0.15, `深色实色背景偏亮：${JSON.stringify(darkStickySolid)}`)
+    await evaluate(sticky, 'window.testHost.setAppearance({ acrylic: true, reason: "" })')
+
+    for (const view of [main, sticky]) {
+      await send('Page.bringToFront', {}, view)
+      await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] }, view)
+      await until(view, 'window.quickNote.isDark() === false && !document.documentElement.classList.contains("dark-theme")')
+    }
+    assert.equal(await evaluate(main, 'getComputedStyle(document.documentElement).backgroundColor'), lightMainBg)
+    assert.equal(await evaluate(sticky, 'getComputedStyle(document.querySelector(".sticky-app")).backgroundColor'), lightStickyBg)
+  })
+  await check('主界面主题按钮可循环切换跟随系统/浅色/深色，覆盖系统配色、持久化并与设置和快贴同步', async () => {
+    const themeButton = '.main-header .main-actions .theme-button'
+    await send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 680, deviceScaleFactor: 1, mobile: false }, main)
+    await send('Emulation.setDeviceMetricsOverride', { width: 340, height: 480, deviceScaleFactor: 1, mobile: false }, sticky)
+    for (const view of [main, sticky]) {
+      await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] }, view)
+    }
+    await evaluate(main, `window.testHost.reset(${JSON.stringify(exampleTasks())})`)
+    await until(main, `document.querySelector(${JSON.stringify(themeButton)})?.dataset.themeMode === "system" && document.documentElement.dataset.theme === "light"`)
+    await until(sticky, 'document.documentElement.dataset.theme === "light" && !document.documentElement.classList.contains("dark-theme")')
+
+    assert.equal(await evaluate(main, `document.querySelector(${JSON.stringify(themeButton)}).textContent.trim()`), '跟随系统')
+    assert.equal(await evaluate(main, `document.querySelector(${JSON.stringify(themeButton)}).getAttribute("aria-label")`), '主题：跟随系统，点击切换')
+    const lightMainBg = await evaluate(main, 'getComputedStyle(document.documentElement).backgroundColor')
+    const lightStickyBg = await evaluate(sticky, 'getComputedStyle(document.querySelector(".sticky-app")).backgroundColor')
+    assert.equal(lightStickyBg, 'rgba(248, 249, 254, 0.75)')
+
+    // 跟随系统 -> 浅色，强制浅色应覆盖系统深色配色。
+    await click(main, themeButton)
+    await until(main, `document.querySelector(${JSON.stringify(themeButton)}).dataset.themeMode === "light"`)
+    assert.equal(await evaluate(main, `document.querySelector(${JSON.stringify(themeButton)}).textContent.trim()`), '浅色')
+    assert.equal(await evaluate(main, 'window.testHost.getState().settings.themeMode'), 'light')
+    for (const view of [main, sticky]) {
+      await send('Page.bringToFront', {}, view)
+      await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }, view)
+      await until(view, 'window.quickNote.isDark() === true')
+    }
+    assert.equal(await evaluate(main, 'document.documentElement.dataset.theme'), 'light')
+    assert.equal(await evaluate(main, 'document.documentElement.classList.contains("dark-theme")'), false)
+    assert.equal(await evaluate(main, 'getComputedStyle(document.documentElement).backgroundColor'), lightMainBg)
+    assert.equal(await evaluate(sticky, 'document.documentElement.dataset.theme'), 'light')
+    assert.equal(await evaluate(sticky, 'document.documentElement.classList.contains("dark-theme")'), false)
+    assert.equal(await evaluate(sticky, 'getComputedStyle(document.querySelector(".sticky-app")).backgroundColor'), lightStickyBg)
+
+    // 系统切回浅色，浅色 -> 深色，强制深色应覆盖系统浅色并同步到快贴。
+    for (const view of [main, sticky]) {
+      await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] }, view)
+      await until(view, 'window.quickNote.isDark() === false')
+    }
+    await click(main, themeButton)
+    await until(main, `document.querySelector(${JSON.stringify(themeButton)}).dataset.themeMode === "dark" && document.documentElement.dataset.theme === "dark"`)
+    await until(sticky, 'document.documentElement.dataset.theme === "dark" && document.documentElement.classList.contains("dark-theme")')
+    assert.equal(await evaluate(main, `document.querySelector(${JSON.stringify(themeButton)}).textContent.trim()`), '深色')
+    assert.equal(await evaluate(main, 'window.testHost.getState().settings.themeMode'), 'dark')
+    const forcedDarkMain = await evaluate(main, `(() => ({
+      bg: getComputedStyle(document.documentElement).backgroundColor,
+      btnBg: getComputedStyle(document.querySelector(${JSON.stringify(themeButton)})).backgroundColor,
+      btnColor: getComputedStyle(document.querySelector(${JSON.stringify(themeButton)})).color,
+    }))()`)
+    assert.ok(relativeLuminance(parseRgba(forcedDarkMain.bg)) < 0.15, `强制深色主背景偏亮：${forcedDarkMain.bg}`)
+    assert.ok(contrastRatio(parseRgba(forcedDarkMain.btnColor), parseRgba(forcedDarkMain.btnBg)) >= 4.5, `深色主题按钮对比度不足：${forcedDarkMain.btnColor} / ${forcedDarkMain.btnBg}`)
+    const forcedDarkStickyBg = parseRgba(await evaluate(sticky, 'getComputedStyle(document.querySelector(".sticky-app")).backgroundColor'))
+    assert.ok(forcedDarkStickyBg.a > 0.5 && forcedDarkStickyBg.a < 1, `强制深色快贴毛玻璃应保持半透明`)
+    assert.ok(relativeLuminance(forcedDarkStickyBg) < 0.15, `强制深色快贴背景偏亮`)
+
+    // 刷新主界面与快贴，深色设置保持持久化。
+    await send('Page.reload', {}, main)
+    await send('Page.reload', {}, sticky)
+    await until(main, `document.querySelector(${JSON.stringify(themeButton)})?.dataset.themeMode === "dark" && document.documentElement.dataset.theme === "dark" && document.documentElement.classList.contains("dark-theme")`)
+    await until(sticky, '!!document.querySelector(".composer textarea") && document.documentElement.dataset.theme === "dark" && document.documentElement.classList.contains("dark-theme")')
+    assert.ok(relativeLuminance(parseRgba(await evaluate(main, 'getComputedStyle(document.documentElement).backgroundColor'))) < 0.15)
+    assert.ok(relativeLuminance(parseRgba(await evaluate(sticky, 'getComputedStyle(document.querySelector(".sticky-app")).backgroundColor'))) < 0.15)
+
+    // 设置弹窗的外观主题单选与头部按钮同步，写入失败时回滚。
+    await click(main, settingsButton)
+    assert.equal(await evaluate(main, 'document.querySelector("input[name=themeMode][value=dark]").checked'), true)
+    await evaluate(main, 'window.testHost.failSettingsNext = true')
+    await click(main, 'input[name="themeMode"][value="light"]')
+    assert.equal(await evaluate(main, 'document.querySelector("input[name=themeMode][value=dark]").checked'), true)
+    assert.match(await evaluate(main, 'document.querySelector(".settings-dialog [role=alert]").textContent'), /保存失败/)
+    assert.equal(await evaluate(main, 'document.documentElement.dataset.theme'), 'dark')
+    assert.equal(await evaluate(main, `document.querySelector(${JSON.stringify(themeButton)}).dataset.themeMode`), 'dark')
+
+    await click(main, 'input[name="themeMode"][value="light"]')
+    await until(main, `document.querySelector(${JSON.stringify(themeButton)}).dataset.themeMode === "light" && document.documentElement.dataset.theme === "light"`)
+    await until(sticky, 'document.documentElement.dataset.theme === "light" && !document.documentElement.classList.contains("dark-theme")')
+    await click(main, 'input[name="themeMode"][value="dark"]')
+    await until(main, `document.querySelector(${JSON.stringify(themeButton)}).dataset.themeMode === "dark" && document.documentElement.dataset.theme === "dark"`)
+    await until(sticky, 'document.documentElement.dataset.theme === "dark" && document.documentElement.classList.contains("dark-theme")')
+    await click(main, '[aria-label="关闭设置"]')
+
+    // 深色 -> 跟随系统，完成三态循环并恢复浅色。
+    await click(main, themeButton)
+    await until(main, `document.querySelector(${JSON.stringify(themeButton)}).dataset.themeMode === "system" && document.documentElement.dataset.theme === "light"`)
+    await until(sticky, 'document.documentElement.dataset.theme === "light" && !document.documentElement.classList.contains("dark-theme")')
+    assert.equal(await evaluate(main, `document.querySelector(${JSON.stringify(themeButton)}).textContent.trim()`), '跟随系统')
+    assert.equal(await evaluate(main, 'getComputedStyle(document.documentElement).backgroundColor'), lightMainBg)
+    assert.equal(await evaluate(sticky, 'getComputedStyle(document.querySelector(".sticky-app")).backgroundColor'), lightStickyBg)
+
+    // 头部按钮保存失败时保留当前主题并提示错误。
+    await evaluate(main, 'window.testHost.failSettingsNext = true')
+    await click(main, themeButton)
+    assert.equal(await evaluate(main, `document.querySelector(${JSON.stringify(themeButton)}).dataset.themeMode`), 'system')
+    assert.match(await evaluate(main, 'document.querySelector(".global-error").textContent'), /保存失败/)
+    await click(main, '.global-error button:last-of-type')
+    await until(main, '!document.querySelector(".global-error")')
+
+    // 窄窗口（含 340px 及中间断点）带新主题按钮无横向溢出、不重叠。
+    for (const width of [660, 560, 340]) {
+      await send('Emulation.setDeviceMetricsOverride', { width, height: 480, deviceScaleFactor: 1, mobile: false }, main)
+      const layout = await evaluate(main, `(() => {
+        const heading = document.querySelector('.main-heading').getBoundingClientRect()
+        const actions = document.querySelector('.main-actions').getBoundingClientRect()
+        const switcher = document.querySelector('.view-switcher').getBoundingClientRect()
+        const theme = document.querySelector(${JSON.stringify(themeButton)}).getBoundingClientRect()
+        const openSticky = document.querySelector('.main-actions button[aria-label="打开快贴"]').getBoundingClientRect()
+        return {
+          overflow: document.documentElement.scrollWidth > innerWidth,
+          headingRight: heading.right,
+          actionsLeft: actions.left,
+          actionsRight: actions.right,
+          switcherRight: switcher.right,
+          themeLeft: theme.left,
+          themeRight: theme.right,
+          themeWidth: theme.width,
+          stickyLeft: openSticky.left,
+          stickyRight: openSticky.right,
+        }
+      })()`)
+      assert.equal(layout.overflow, false, `宽度 ${width}px 发生横向溢出`)
+      assert.ok(layout.headingRight <= layout.actionsLeft + 1, `宽度 ${width}px 标题与按钮重叠：${JSON.stringify(layout)}`)
+      assert.ok(layout.switcherRight < layout.themeLeft, `宽度 ${width}px 模式切换与主题按钮重叠：${JSON.stringify(layout)}`)
+      assert.ok(layout.themeRight < layout.stickyLeft, `宽度 ${width}px 主题按钮与打开快贴重叠：${JSON.stringify(layout)}`)
+      assert.ok(layout.stickyRight <= width && layout.actionsRight <= width, `宽度 ${width}px 按钮超出右边界：${JSON.stringify(layout)}`)
+      if (width <= 580) assert.ok(layout.themeWidth <= 40, `宽度 ${width}px 主题按钮应折叠为图标按钮：${layout.themeWidth}`)
+    }
+    await send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 680, deviceScaleFactor: 1, mobile: false }, main)
   })
   assert.deepEqual(runtimeErrors, [], '浏览器不应出现未捕获异常或 Vue 错误')
   await writeFile(join(artifacts, 'browser-check.json'), JSON.stringify({ testedAt: new Date().toISOString(), environment: 'Headless Chrome; mocked uTools storage and IPC, no live host data', passed: results, runtimeErrors }, null, 2))

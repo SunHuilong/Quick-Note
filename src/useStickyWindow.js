@@ -52,7 +52,7 @@ export function useStickyWindow(busy) {
     cancelAnimationFrame(moveFrame)
     moveFrame = null
     dragging.value = false
-    if (dragTarget.hasPointerCapture(pointerId)) dragTarget.releasePointerCapture(pointerId)
+    if (dragTarget?.hasPointerCapture?.(pointerId)) dragTarget.releasePointerCapture(pointerId)
     bridge.endStickyDrag()
     scheduleCollapse()
   }
@@ -71,6 +71,13 @@ export function useStickyWindow(busy) {
   onUnmounted(() => {
     clearTimeout(collapseTimer)
     cancelAnimationFrame(moveFrame)
+    if (dragging.value) {
+      dragging.value = false
+      try {
+        if (dragTarget?.hasPointerCapture?.(pointerId)) dragTarget.releasePointerCapture(pointerId)
+      } catch {}
+      bridge.endStickyDrag()
+    }
     unsubscribe?.()
     document.documentElement.removeEventListener('pointerenter', enter)
     document.documentElement.removeEventListener('pointerleave', leave)

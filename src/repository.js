@@ -4,10 +4,12 @@ export const TASK_PREFIX = 'quick-note/task/'
 export const SETTINGS_KEY = 'quick-note/settings'
 const BOOLEAN_SETTINGS = new Set(['showCompleted', 'autoOpenSticky', 'edgeCollapse'])
 const MAIN_VIEW_MODES = new Set(['columns', 'timeline'])
+const THEME_MODES = new Set(['system', 'light', 'dark'])
 
 function validSetting(key, value) {
   if (BOOLEAN_SETTINGS.has(key)) return typeof value === 'boolean'
   if (key === 'mainViewMode') return MAIN_VIEW_MODES.has(value)
+  if (key === 'themeMode') return THEME_MODES.has(value)
   return false
 }
 
@@ -35,15 +37,19 @@ export function createRepository(utools, { now = Date.now, uuid = () => crypto.r
     return current
   }
 
-  function update(task, patch) {
-    const doc = { ...currentTask(task), ...patch }
+  function write(current, patch) {
+    const doc = { ...current, ...patch }
     try {
       const result = checkResult(utools.db.put(doc))
       return { ...doc, _rev: result.rev }
     } catch (error) {
-      if (error.code === 'conflict') error.latest = utools.db.get(task._id)
+      if (error.code === 'conflict') error.latest = utools.db.get(current._id)
       throw error
     }
+  }
+
+  function update(task, patch) {
+    return write(currentTask(task), patch)
   }
 
   return {
@@ -67,7 +73,12 @@ export function createRepository(utools, { now = Date.now, uuid = () => crypto.r
       return { ...task, _rev: result.rev }
     },
     edit: (task, text) => update(task, { text: cleanText(text) }),
-    setCompleted: (task, completed) => update(task, { completedAt: completed ? now() : null }),
+    setCompleted(task, completed) {
+      const current = currentTask(task)
+      const done = Boolean(completed)
+      if ((current.completedAt !== null) === done) return current
+      return write(current, { completedAt: done ? now() : null })
+    },
     remove(task) {
       checkResult(utools.db.remove(currentTask(task)))
     },
@@ -78,6 +89,7 @@ export function createRepository(utools, { now = Date.now, uuid = () => crypto.r
         autoOpenSticky: settings?.autoOpenSticky === true,
         edgeCollapse: settings?.edgeCollapse === true,
         mainViewMode: settings?.mainViewMode === 'timeline' ? 'timeline' : 'columns',
+        themeMode: THEME_MODES.has(settings?.themeMode) ? settings.themeMode : 'system',
       }
     },
     saveSettings(patch) {
@@ -87,7 +99,8 @@ export function createRepository(utools, { now = Date.now, uuid = () => crypto.r
         throw new Error('设置无效。')
       }
       const current = utools.dbStorage.getItem(SETTINGS_KEY)
-      utools.dbStorage.setItem(SETTINGS_KEY, { ...current, ...patch })
+      const base = current && typeof current === 'object' && !Array.isArray(current) ? current : {}
+      utools.dbStorage.setItem(SETTINGS_KEY, { ...base, ...patch })
       const saved = utools.dbStorage.getItem(SETTINGS_KEY)
       if (entries.some(([key, value]) => saved?.[key] !== value)) {
         throw new Error('设置没有保存成功，请重试。')

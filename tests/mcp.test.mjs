@@ -152,3 +152,106 @@ test('输入边界拒绝错误日期、无效过滤条件、未知字段和非�
   for (const invalid of [null, [], 'string']) assert.throws(() => f.call('list_tasks', invalid), /JSON 对象/)
   assert.equal(f.docs.size, 0)
 })
+
+test('list_tasks 支持 completed_from/completed_to 按本地完成日期筛选与参数校验', () => {
+  const f = fixture()
+  f.setTime(new Date(2026, 10, 10, 10).getTime())
+  const crossDay = f.repo.create('前天创建今天完成的跨日任务')
+  f.setTime(new Date(2026, 10, 11, 9).getTime())
+  const doneYesterday = f.repo.create('昨天创建昨天完成')
+  f.setTime(new Date(2026, 10, 11, 23, 59, 59).getTime())
+  f.repo.setCompleted(doneYesterday, true)
+
+  f.setTime(new Date(2026, 10, 12, 0, 0, 0).getTime())
+  f.repo.setCompleted(crossDay, true)
+  f.setTime(new Date(2026, 10, 12, 8).getTime())
+  f.repo.create('今天创建的未完成任务')
+  f.setTime(new Date(2026, 10, 12, 9).getTime())
+  const doneTomorrow = f.repo.create('今天创建明天完成')
+  f.setTime(new Date(2026, 10, 12, 10).getTime())
+  const doneToday = f.repo.create('今天创建今天压线完成')
+  f.setTime(new Date(2026, 10, 12, 23, 59, 59).getTime())
+  f.repo.setCompleted(doneToday, true)
+
+  f.setTime(new Date(2026, 10, 13, 0, 0, 1).getTime())
+  f.repo.setCompleted(doneTomorrow, true)
+
+  const todayOnly = f.call('list_tasks', { completed_from: '2026-11-12', completed_to: '2026-11-12' })
+  assert.deepEqual(todayOnly.tasks.map(task => task._id), [doneToday._id, crossDay._id])
+  assert.equal(todayOnly.tasks[1].createdDay, '2026-11-10')
+  assert.equal(todayOnly.total, 2)
+
+  const fromToday = f.call('list_tasks', { completed_from: '2026-11-12' })
+  assert.deepEqual(fromToday.tasks.map(task => task._id), [doneTomorrow._id, doneToday._id, crossDay._id])
+
+  const untilToday = f.call('list_tasks', { completed_to: '2026-11-12' })
+  assert.deepEqual(untilToday.tasks.map(task => task._id), [doneToday._id, doneYesterday._id, crossDay._id])
+
+  const combined = f.call('list_tasks', {
+    created_from: '2026-11-10',
+    created_to: '2026-11-11',
+    completed_from: '2026-11-12',
+    completed_to: '2026-11-12',
+  })
+  assert.deepEqual(combined.tasks.map(task => task._id), [crossDay._id])
+
+  const pendingWithCompletedRange = f.call('list_tasks', { status: 'pending', completed_from: '2026-11-12' })
+  assert.deepEqual(pendingWithCompletedRange, { tasks: [], total: 0, next_offset: null })
+
+  for (const invalid of [
+    { completed_from: '2026-02-30' },
+    { completed_to: '2026/11/12' },
+    { completed_from: '' },
+    { completed_to: 123 },
+    { completed_from: '2026-11-13', completed_to: '2026-11-12' },
+  ]) assert.throws(() => f.call('list_tasks', invalid))
+})
+
+test('list_tasks 允许 undefined 参数，仍拒绝非对象及其他工具的 undefined', () => {
+  const f = fixture()
+  const task = f.repo.create('无参查询任务')
+  assert.deepEqual(f.call('list_tasks', undefined), { tasks: [task], total: 1, next_offset: null })
+  assert.deepEqual(f.handlers.get('list_tasks')(), { tasks: [task], total: 1, next_offset: null })
+  assert.deepEqual(f.stats(), { changes: 0, uses: 2 })
+
+  for (const invalid of [null, [], 'string', 123, true]) {
+    assert.throws(() => f.call('list_tasks', invalid), /JSON 对象/)
+  }
+  for (const name of ['get_task', 'create_task', 'update_task', 'set_task_completed', 'delete_task']) {
+    assert.throws(() => f.call(name, undefined), /JSON 对象/)
+  }
+})
+
+test('set_task_completed 无状态变化时不触发 onChange，状态变化时正常通知', () => {
+  const f = fixture()
+  const original = f.repo.create('幂等通知检查')
+  assert.equal(f.stats().changes, 0)
+
+  const stillPending = f.call('set_task_completed', { ...identity(original), completed: false }).task
+  assert.deepEqual(stillPending, original)
+  assert.equal(f.stats().changes, 0)
+
+  const completed = f.call('set_task_completed', { ...identity(original), completed: true }).task
+  assert.notEqual(completed.completedAt, null)
+  assert.notEqual(completed._rev, original._rev)
+  assert.equal(f.stats().changes, 1)
+
+  f.setTime(new Date(2026, 10, 13, 10).getTime())
+  const stillCompleted = f.call('set_task_completed', { ...identity(completed), completed: true }).task
+  assert.deepEqual(stillCompleted, completed)
+  assert.equal(f.stats().changes, 1)
+
+  const reopened = f.call('set_task_completed', { ...identity(stillCompleted), completed: false }).task
+  assert.equal(reopened.completedAt, null)
+  assert.notEqual(reopened._rev, stillCompleted._rev)
+  assert.equal(f.stats().changes, 2)
+
+  const stillReopened = f.call('set_task_completed', { ...identity(reopened), completed: false }).task
+  assert.deepEqual(stillReopened, reopened)
+  assert.equal(f.stats().changes, 2)
+
+  // 即使目标状态相同，过期 revision 仍拒绝且不触发 onChange。
+  f.repo.edit(reopened, '另一窗口修改')
+  assert.throws(() => f.call('set_task_completed', { ...identity(reopened), completed: false }), /版本已变化/)
+  assert.equal(f.stats().changes, 2)
+})

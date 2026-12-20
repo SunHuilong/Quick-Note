@@ -24,20 +24,34 @@ test('安装入口使用 .js 和 CommonJS，图标默认功能与手动入口分
 })
 
 function fixture(options = {}) {
-  const files = new Map()
-  const controls = { settings: options.settings ?? null, failCreate: false, failRead: false, cursor: { x: 100, y: 100 }, ...options }
+  const files = new Map(options.files || [])
+  const controls = {
+    settings: options.settings ?? null,
+    failCreate: false,
+    failRead: false,
+    cursor: { x: 100, y: 100 },
+    supportsAcrylic: options.supportsAcrylic ?? true,
+    ...options,
+  }
   const fs = {
     existsSync: key => files.has(key),
     readFileSync: key => files.get(key),
     mkdirSync() {},
     writeFileSync: (key, value) => files.set(key, value),
-    renameSync(from, to) { files.set(to, files.get(from)); files.delete(from) },
+    unlinkSync: key => { files.delete(key) },
+    renameSync(from, to) {
+      if (typeof controls.onRename === 'function') controls.onRename(from, to)
+      files.set(to, files.get(from))
+      files.delete(from)
+    },
   }
   const primary = { bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1080 } }
+  controls.displays = options.displays || [primary]
   let enter
   let pull
   let load
   let handle
+  let windowOptions
   let pin = true
   let mainVisible = true
   let focus = 'main'
@@ -46,6 +60,7 @@ function fixture(options = {}) {
   let exitHandlers = 0
   let created = 0
   let closed = 0
+  let settingsReads = 0
   const timers = new Set()
   let clock = 0
   const events = []
@@ -56,9 +71,9 @@ function fixture(options = {}) {
   const child = { ipc: new EventEmitter() }
   const base = {
     getPluginLocalDataPath: () => 'C:\\fake-quick-note-data',
-    getAllDisplays: () => [primary],
-    getDisplayNearestPoint: () => primary,
-    getDisplayMatching: () => primary,
+    getAllDisplays: () => controls.displays,
+    getDisplayNearestPoint: () => controls.displays[0],
+    getDisplayMatching: bounds => controls.displays.find(({ workArea: a }) => bounds.x >= a.x && bounds.x < a.x + a.width) || controls.displays[0],
     getCursorScreenPoint: () => controls.cursor,
     hideMainWindow() { mainVisible = false; hidden++; events.push('hide-main') },
     showMainWindow() { mainVisible = true; focus = 'main'; mainShows++; events.push('show-main'); return true },
@@ -67,6 +82,7 @@ function fixture(options = {}) {
     onDbPull: callback => { pull = callback },
     redirect: args => redirects.push(args),
     registerTool: (name, handler) => tools.set(name, handler),
+    ...(Object.hasOwn(options, 'isDarkColors') ? { isDarkColors: options.isDarkColors } : {}),
     db: { allDocs: () => [] },
     dbStorage: {
       getItem(key) {
@@ -80,6 +96,7 @@ function fixture(options = {}) {
     ...base,
     createBrowserWindow(url, options, callback) {
       if (controls.failCreate) throw new Error('窗口创建失败')
+      windowOptions = options
       load = callback
       created++
       let destroyed = false
@@ -123,6 +140,7 @@ function fixture(options = {}) {
     target.window = {
       location: { search: sticky ? '?view=sticky' : '' },
       addEventListener: (name, callback) => { target.events[name] = callback },
+      ...(Object.hasOwn(options, 'matchMedia') ? { matchMedia: options.matchMedia } : {}),
     }
     runInNewContext(preload, {
       window: target.window, utools, URLSearchParams,
@@ -131,11 +149,24 @@ function fixture(options = {}) {
         if (name === 'node:fs') return fs
         if (name === 'node:path') return path
         if (name === './plugin.json') return config
-        if (name === './repository.cjs') return { createRepository }
+        if (name === './repository.cjs') return {
+          createRepository(host) {
+            const repo = createRepository(host)
+            return {
+              ...repo,
+              getSettings() {
+                settingsReads++
+                return repo.getSettings()
+              },
+            }
+          },
+        }
         if (name === './mcp-tools.cjs') return mcp
         if (name === './windows-acrylic.cjs') return { applyWindowsAcrylic: async () => false }
         if (name === './window-state.cjs') return {
-          createWindowManager: options => windows.createWindowManager({ ...options, supportsAcrylic: true,
+          createWindowManager: managerOptions => windows.createWindowManager({
+            ...managerOptions,
+            supportsAcrylic: controls.supportsAcrylic,
             every(callback, delay) { const timer = { callback, delay }; timers.add(timer); return timer },
             stop: timer => timers.delete(timer), now: () => clock,
           }),
@@ -148,14 +179,14 @@ function fixture(options = {}) {
   loadPreload(parent, false, parentHost)
   parent.bridge.onError(message => errors.push(message))
   return {
-    parent, child, controls, events, errors, tools,
+    parent, child, controls, events, errors, tools, files,
     enter: code => enter({ code }),
     load() { loadPreload(child, true, childHost); load() },
     background() { mainVisible = false; focus = 'other' },
     pull: () => pull([]),
     tick: () => [...timers].find(timer => timer.delay === 1000)?.callback(),
     advance(ms) { clock += ms; [...timers].filter(timer => timer.delay < 1000).forEach(timer => timer.callback()) },
-    stats: () => ({ mainVisible, focus, hidden, mainShows, pin, created, closed, exitHandlers, redirects, handle, intervals: timers.size }),
+    stats: () => ({ mainVisible, focus, hidden, mainShows, pin, created, closed, exitHandlers, redirects, handle, windowOptions, settingsReads, intervals: timers.size }),
   }
 }
 
@@ -393,3 +424,143 @@ test('主界面后台时原生计时器独立收起与唤回，悬停不激活�
   assert.equal(f.stats().mainVisible, false)
   assert.equal(f.stats().handle.material, 'acrylic')
 })
+
+test('提示通道与错误通道隔离并双向转发，支持挂起提示回放与注销', async () => {
+  const topTaskbar = { bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 40, width: 1920, height: 1040 } }
+  const f = fixture({ settings: { edgeCollapse: true }, displays: [topTaskbar] })
+  await manualSticky(f)
+  const childNotices = []
+  const childErrors = []
+  f.child.bridge.onNotice(message => childNotices.push(message))
+  f.child.bridge.onError(message => childErrors.push(message))
+  f.stats().handle.setBounds({ x: 400, y: 40, width: 340, height: 480 })
+  f.child.bridge.beginStickyDrag()
+  f.child.bridge.endStickyDrag()
+  assert.deepEqual(f.errors, [])
+  assert.deepEqual(childErrors, [])
+  assert.equal(childNotices.length, 1)
+  assert.match(childNotices[0], /任务栏/)
+
+  const parentNotices = []
+  const unsubscribe = f.parent.bridge.onNotice(message => parentNotices.push(message))
+  assert.deepEqual(parentNotices, childNotices)
+  unsubscribe()
+  f.child.bridge.beginStickyDrag()
+  f.child.bridge.endStickyDrag()
+  assert.equal(parentNotices.length, 1)
+  assert.equal(childNotices.length, 2)
+})
+
+test('冷启动入口复用 repository.getSettings() 判断自动打开快贴', async () => {
+  const f = fixture({ settings: { autoOpenSticky: true } })
+  const before = f.stats().settingsReads
+  const pending = f.enter('home')
+  assert.ok(f.stats().settingsReads > before)
+  f.load()
+  await pending
+  assert.equal(f.stats().created, 1)
+
+  const invalid = fixture({ settings: { autoOpenSticky: 'true' } })
+  await invalid.enter('home')
+  assert.equal(invalid.stats().settingsReads, 1)
+  assert.equal(invalid.stats().created, 0)
+})
+
+test('isDark() 优先读取 utools.isDarkColors 并回退 matchMedia，深色降级背景正确传入窗口管理器', async () => {
+  const darkHost = fixture({
+    supportsAcrylic: false,
+    isDarkColors: () => true,
+    matchMedia: () => ({ matches: false }),
+  })
+  assert.equal(darkHost.parent.bridge.isDark(), true)
+  await manualSticky(darkHost)
+  assert.equal(darkHost.child.bridge.isDark(), true)
+  assert.equal(darkHost.stats().windowOptions.backgroundColor, '#141824')
+
+  const explicitLight = fixture({
+    supportsAcrylic: false,
+    isDarkColors: () => false,
+    matchMedia: () => ({ matches: true }),
+  })
+  assert.equal(explicitLight.parent.bridge.isDark(), false)
+  await manualSticky(explicitLight)
+  assert.equal(explicitLight.stats().windowOptions.backgroundColor, '#F8F9FE')
+
+  const fallbackDark = fixture({ supportsAcrylic: false, matchMedia: () => ({ matches: true }) })
+  assert.equal(fallbackDark.parent.bridge.isDark(), true)
+  await manualSticky(fallbackDark)
+  assert.equal(fallbackDark.stats().windowOptions.backgroundColor, '#141824')
+  const fallbackLight = fixture()
+  assert.equal(fallbackLight.parent.bridge.isDark(), false)
+})
+
+test('isDark() 始终反映系统主题，window-state 按 settings.themeMode 计算快贴降级背景', async () => {
+  const forcedDark = fixture({
+    supportsAcrylic: false,
+    settings: { themeMode: 'dark' },
+    isDarkColors: () => false,
+  })
+  assert.equal(forcedDark.parent.bridge.isDark(), false)
+  await manualSticky(forcedDark)
+  assert.equal(forcedDark.child.bridge.isDark(), false)
+  assert.equal(forcedDark.stats().windowOptions.backgroundColor, '#141824')
+
+  forcedDark.controls.settings = { themeMode: 'light' }
+  forcedDark.parent.bridge.notifyDataChanged()
+  assert.equal(forcedDark.stats().handle.background, '#F8F9FE')
+
+  const forcedLight = fixture({
+    supportsAcrylic: false,
+    settings: { themeMode: 'light' },
+    isDarkColors: () => true,
+  })
+  assert.equal(forcedLight.parent.bridge.isDark(), true)
+  await manualSticky(forcedLight)
+  assert.equal(forcedLight.stats().windowOptions.backgroundColor, '#F8F9FE')
+})
+
+test('readState() 拒绝数组 JSON，回退默认窗口位置与置顶状态', async () => {
+  const statePath = path.join('C:\\fake-quick-note-data', 'window.json')
+  const f = fixture({ files: [[statePath, '[{"x":10,"y":20,"pinned":false}]']] })
+  await manualSticky(f)
+  assert.deepEqual(f.errors, [])
+  assert.equal(f.stats().pin, true)
+  assert.deepEqual(f.stats().handle.getBounds(), { x: 1556, y: 48, width: 340, height: 480 })
+})
+
+test('writeState() 在 renameSync 遭遇 EBUSY/EPERM 时重试并回退直接写入，同时清理临时文件', async () => {
+  const statePath = path.join('C:\\fake-quick-note-data', 'window.json')
+  const tempPath = `${statePath}.tmp`
+
+  let transientAttempts = 0
+  const retryFixture = fixture({
+    onRename() {
+      if (++transientAttempts === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+    },
+  })
+  await manualSticky(retryFixture)
+  assert.deepEqual(retryFixture.errors, [])
+  assert.equal(retryFixture.files.has(statePath), true)
+  assert.equal(retryFixture.files.has(tempPath), false)
+
+  const fallbackFixture = fixture({
+    onRename() {
+      throw Object.assign(new Error('eperm'), { code: 'EPERM' })
+    },
+  })
+  await manualSticky(fallbackFixture)
+  assert.deepEqual(fallbackFixture.errors, [])
+  assert.equal(fallbackFixture.files.has(statePath), true)
+  assert.equal(fallbackFixture.files.has(tempPath), false)
+  assert.equal(JSON.parse(fallbackFixture.files.get(statePath)).pinned, true)
+
+  const fatalFixture = fixture({
+    onRename() {
+      throw Object.assign(new Error('no space'), { code: 'ENOSPC' })
+    },
+  })
+  await manualSticky(fatalFixture)
+  assert.equal(fatalFixture.files.has(tempPath), false)
+  assert.equal(fatalFixture.errors.length, 1)
+})
+

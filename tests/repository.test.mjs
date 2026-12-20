@@ -58,7 +58,7 @@ test('空白内容不保存；每条任务单独存储，设置不混入列表',
   repo.saveSettings({ showCompleted: false })
   assert.equal(repo.list().length, 2)
   assert.equal(docs.size, 3)
-  assert.deepEqual(repo.getSettings(), { showCompleted: false, autoOpenSticky: false, edgeCollapse: false, mainViewMode: 'columns' })
+  assert.deepEqual(repo.getSettings(), { showCompleted: false, autoOpenSticky: false, edgeCollapse: false, mainViewMode: 'columns', themeMode: 'system' })
   assert.ok(docs.has(SETTINGS_KEY))
 })
 
@@ -105,7 +105,7 @@ test('读取后写入前发生冲突时，也返回数据库中的最新内容',
 
 test('显示偏好默认常显，写入失败可检测', () => {
   const { repo, host } = fixture()
-  assert.deepEqual(repo.getSettings(), { showCompleted: true, autoOpenSticky: false, edgeCollapse: false, mainViewMode: 'columns' })
+  assert.deepEqual(repo.getSettings(), { showCompleted: true, autoOpenSticky: false, edgeCollapse: false, mainViewMode: 'columns', themeMode: 'system' })
   host.dbStorage.setItem = () => {}
   assert.throws(() => repo.saveSettings({ showCompleted: false }), /没有保存成功/)
 })
@@ -113,13 +113,13 @@ test('显示偏好默认常显，写入失败可检测', () => {
 test('旧设置默认不自动启动快贴，两个选项交错保存时互不覆盖', () => {
   const { repo, other, host } = fixture()
   host.dbStorage.setItem(SETTINGS_KEY, { showCompleted: false })
-  assert.deepEqual(repo.getSettings(), { showCompleted: false, autoOpenSticky: false, edgeCollapse: false, mainViewMode: 'columns' })
+  assert.deepEqual(repo.getSettings(), { showCompleted: false, autoOpenSticky: false, edgeCollapse: false, mainViewMode: 'columns', themeMode: 'system' })
   other.saveSettings({ autoOpenSticky: true })
-  assert.deepEqual(repo.getSettings(), { showCompleted: false, autoOpenSticky: true, edgeCollapse: false, mainViewMode: 'columns' })
+  assert.deepEqual(repo.getSettings(), { showCompleted: false, autoOpenSticky: true, edgeCollapse: false, mainViewMode: 'columns', themeMode: 'system' })
   repo.saveSettings({ showCompleted: true })
-  assert.deepEqual(other.getSettings(), { showCompleted: true, autoOpenSticky: true, edgeCollapse: false, mainViewMode: 'columns' })
+  assert.deepEqual(other.getSettings(), { showCompleted: true, autoOpenSticky: true, edgeCollapse: false, mainViewMode: 'columns', themeMode: 'system' })
   other.saveSettings({ autoOpenSticky: false })
-  assert.deepEqual(repo.getSettings(), { showCompleted: true, autoOpenSticky: false, edgeCollapse: false, mainViewMode: 'columns' })
+  assert.deepEqual(repo.getSettings(), { showCompleted: true, autoOpenSticky: false, edgeCollapse: false, mainViewMode: 'columns', themeMode: 'system' })
 })
 
 test('旧透明度设置不影响快贴，其他偏好仍可独立保存', () => {
@@ -129,12 +129,36 @@ test('旧透明度设置不影响快贴，其他偏好仍可独立保存', () =>
   repo.saveSettings({ edgeCollapse: true })
   other.saveSettings({ showCompleted: false })
   other.saveSettings({ mainViewMode: 'timeline' })
-  assert.deepEqual(repo.getSettings(), { showCompleted: false, autoOpenSticky: true, edgeCollapse: true, mainViewMode: 'timeline' })
+  assert.deepEqual(repo.getSettings(), { showCompleted: false, autoOpenSticky: true, edgeCollapse: true, mainViewMode: 'timeline', themeMode: 'system' })
+})
+
+test('主题偏好默认跟随系统，支持持久化和跨项合并，损坏值回退默认', () => {
+  const { repo, other, host } = fixture()
+  assert.equal(repo.getSettings().themeMode, 'system')
+
+  repo.saveSettings({ themeMode: 'light' })
+  assert.equal(other.getSettings().themeMode, 'light')
+
+  other.saveSettings({ mainViewMode: 'timeline', showCompleted: false })
+  assert.deepEqual(repo.getSettings(), { showCompleted: false, autoOpenSticky: false, edgeCollapse: false, mainViewMode: 'timeline', themeMode: 'light' })
+
+  repo.saveSettings({ themeMode: 'dark' })
+  assert.deepEqual(other.getSettings(), { showCompleted: false, autoOpenSticky: false, edgeCollapse: false, mainViewMode: 'timeline', themeMode: 'dark' })
+
+  other.saveSettings({ themeMode: 'system' })
+  assert.equal(repo.getSettings().themeMode, 'system')
+
+  host.dbStorage.setItem(SETTINGS_KEY, { showCompleted: false, themeMode: 'sepia' })
+  assert.equal(repo.getSettings().themeMode, 'system')
+  assert.equal(repo.getSettings().showCompleted, false)
+
+  host.dbStorage.setItem = () => {}
+  assert.throws(() => repo.saveSettings({ themeMode: 'dark' }), /没有保存成功/)
 })
 
 test('设置只接受有效字段与取值，拒绝旧接口和错误字段', () => {
   const { repo, docs } = fixture()
-  for (const invalid of [false, null, [], {}, { autoOpenSticky: 'true' }, { unknown: true }, { edgeCollapse: 1 }, { stickyOpacity: 96 }, { mainViewMode: 'list' }, { mainViewMode: true }]) {
+  for (const invalid of [false, null, [], {}, { autoOpenSticky: 'true' }, { unknown: true }, { edgeCollapse: 1 }, { stickyOpacity: 96 }, { mainViewMode: 'list' }, { mainViewMode: true }, { themeMode: 'auto' }, { themeMode: true }, { themeMode: '' }, { themeMode: 1 }]) {
     assert.throws(() => repo.saveSettings(invalid), /设置无效/)
   }
   assert.equal(docs.size, 0)
@@ -228,4 +252,72 @@ test('建立日期标签区分同年与跨年；时间线模式分区、排序�
   assert.deepEqual(anchored.pending.flatMap(group => group.tasks.map(task => task._id)), ['today-early', 'old-pending'])
   assert.deepEqual(anchored.completed.map(group => group.day), ['2026-11-17'])
   assert.deepEqual(anchored.completed[0].tasks.map(task => task._id), ['done-yesterday'])
+})
+
+test('存储中的设置损坏为非对象时，saveSettings 仍安全重置并写入纯对象', () => {
+  for (const corrupted of ['corrupted', ['bad', 'array'], 123, true, null]) {
+    const { repo, host, docs } = fixture()
+    host.dbStorage.setItem(SETTINGS_KEY, corrupted)
+    assert.deepEqual(repo.getSettings(), { showCompleted: true, autoOpenSticky: false, edgeCollapse: false, mainViewMode: 'columns', themeMode: 'system' })
+    repo.saveSettings({ showCompleted: false })
+    assert.deepEqual(docs.get(SETTINGS_KEY), { showCompleted: false })
+    repo.saveSettings({ edgeCollapse: true })
+    assert.deepEqual(docs.get(SETTINGS_KEY), { showCompleted: false, edgeCollapse: true })
+  }
+})
+
+test('setCompleted 幂等：目标状态不变时不写库且保留 _rev 和 completedAt，仍校验冲突与删除', () => {
+  const { repo, other, host, setTime } = fixture()
+  let putCount = 0
+  const rawPut = host.db.put.bind(host.db)
+  host.db.put = doc => {
+    putCount++
+    return rawPut(doc)
+  }
+
+  const created = repo.create('幂等任务')
+  assert.equal(putCount, 1)
+
+  const stillPending = repo.setCompleted(created, false)
+  assert.deepEqual(stillPending, created)
+  assert.equal(putCount, 1)
+
+  const doneAt = new Date(2026, 10, 12, 9).getTime()
+  setTime(doneAt)
+  const completed = repo.setCompleted(created, true)
+  assert.equal(completed.completedAt, doneAt)
+  assert.notEqual(completed._rev, created._rev)
+  assert.equal(putCount, 2)
+
+  setTime(new Date(2026, 10, 13, 9).getTime())
+  const stillCompleted = repo.setCompleted(completed, true)
+  assert.deepEqual(stillCompleted, completed)
+  assert.equal(stillCompleted.completedAt, doneAt)
+  assert.equal(stillCompleted._rev, completed._rev)
+  assert.equal(putCount, 2)
+
+  // 即使数据库中的任务仍处于已完成状态，过期 _rev 仍必须报 conflict。
+  const edited = other.edit(completed, '另一窗口修改')
+  assert.throws(() => repo.setCompleted(completed, true), error => error.code === 'conflict' && error.latest.text === '另一窗口修改')
+  assert.throws(() => repo.setCompleted(completed, false), error => error.code === 'conflict' && error.latest._rev === edited._rev)
+
+  other.remove(edited)
+  assert.throws(() => repo.setCompleted(edited, true), { code: 'missing' })
+  assert.throws(() => repo.setCompleted(edited, false), { code: 'missing' })
+})
+
+test('同时间戳记录按 _id 码点顺序稳定排序', () => {
+  const tasks = [
+    { _id: 'b', createdAt: 100, createdDay: '2026-11-12', completedAt: null },
+    { _id: 'a', createdAt: 100, createdDay: '2026-11-12', completedAt: null },
+    { _id: 'B', createdAt: 100, createdDay: '2026-11-12', completedAt: null },
+  ]
+  const grouped = groupTasks(tasks, '2026-11-12')
+  assert.deepEqual(grouped[0].tasks.map(task => task._id), ['B', 'a', 'b'])
+
+  const doneAt = new Date(2026, 10, 12, 12).getTime()
+  const doneTasks = tasks.map(task => ({ ...task, completedAt: doneAt }))
+  const timeline = partitionTimelineTasks([...tasks, ...doneTasks.map(task => ({ ...task, _id: `done-${task._id}` }))])
+  assert.deepEqual(timeline.pending[0].tasks.map(task => task._id), ['B', 'a', 'b'])
+  assert.deepEqual(timeline.completed[0].tasks.map(task => task._id), ['done-B', 'done-a', 'done-b'])
 })

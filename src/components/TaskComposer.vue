@@ -1,5 +1,5 @@
 <script setup>
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { submitsText } from '../domain.js'
 import Icon from './Icon.vue'
 
@@ -8,12 +8,18 @@ const text = ref('')
 const error = ref('')
 const input = ref(null)
 const emit = defineEmits(['draft-change'])
+let resizeObserver
+let lastWidth = 0
 watch(text, value => emit('draft-change', value.length > 0), { flush: 'sync' })
 
-function resize() {
-  error.value = ''
+function adjustHeight() {
+  if (!input.value) return
   input.value.style.height = 'auto'
   input.value.style.height = `${Math.min(116, input.value.scrollHeight)}px`
+}
+function resize() {
+  error.value = ''
+  adjustHeight()
 }
 async function submit() {
   if (props.disabled || !text.value.trim()) return
@@ -22,7 +28,7 @@ async function submit() {
     text.value = ''
     error.value = ''
     await nextTick()
-    resize()
+    adjustHeight()
     input.value.focus()
   } catch (failure) {
     error.value = failure.message || '保存失败，内容已保留。请重试。'
@@ -31,6 +37,21 @@ async function submit() {
 function keydown(event) {
   if (submitsText(event)) { event.preventDefault(); submit() }
 }
+onMounted(() => {
+  if (!input.value || typeof ResizeObserver !== 'function') return
+  lastWidth = input.value.clientWidth
+  resizeObserver = new ResizeObserver(entries => {
+    const width = entries[0]?.contentRect.width || 0
+    if (width && width !== lastWidth) {
+      lastWidth = width
+      adjustHeight()
+    }
+  })
+  resizeObserver.observe(input.value)
+})
+onUnmounted(() => {
+  resizeObserver?.disconnect()
+})
 defineExpose({ focus: () => input.value?.focus() })
 </script>
 

@@ -15,14 +15,14 @@
 
 | 工具 | 能力 | 主要参数 |
 | --- | --- | --- |
-| `list_tasks` | 查询任务、按日回顾 | `created_from`、`created_to`、`status`、`keyword`、`offset`、`limit` 均可选 |
+| `list_tasks` | 查询任务、按日回顾 | `created_from`、`created_to`、`completed_from`、`completed_to`、`status`、`keyword`、`offset`、`limit` 均可选 |
 | `get_task` | 读取一条任务及最新版本 | `task_id` |
 | `create_task` | 添加一条今天的待办 | `text` |
 | `update_task` | 修改正文 | `task_id`、`expected_revision`、`text` |
 | `set_task_completed` | 完成或恢复任务 | `task_id`、`expected_revision`、`completed` |
 | `delete_task` | 删除单条任务 | `task_id`、`expected_revision`、`confirm: true` |
 
-查询日期为创建时记录的本地日期，格式 `YYYY-MM-DD`，起止边界均包含。`status` 为 `all`（默认）、`pending` 或 `completed`。关键词在正文中匹配，英文不区分大小写。
+`created_from`、`created_to` 按任务创建时记录的本地日期（`createdDay`）筛选；`completed_from`、`completed_to` 按任务完成时的本地日期（`completedAt` 对应的本地日期）筛选，格式均为 `YYYY-MM-DD`，起止边界均包含，且起始日期不能晚于结束日期。传入 `completed_from` 或 `completed_to` 时，仅返回已完成且完成日期落在范围内的记录（跨日完成的任务也会被查出）。`status` 为 `all`（默认）、`pending` 或 `completed`。关键词在正文中匹配，英文不区分大小写。`list_tasks` 所有参数均可选，可不传参数或传 `{}`。
 
 列表按创建日从近到远、日内按创建时间从早到晚排列。默认 50 条，单次最多 200 条，结果包含 `total` 和 `next_offset`；`next_offset` 非空时可继续查询，不会静默截断成“只有这些任务”。
 
@@ -39,13 +39,22 @@
 
 ## 调用示例
 
-查询指定一天的未完成任务：
+查询指定一天创建的未完成任务：
 
 ```json
 {
-  "created_from": "2026-11-12",
-  "created_to": "2026-11-12",
+  "created_from": "2026-12-20",
+  "created_to": "2026-12-20",
   "status": "pending"
+}
+```
+
+查询指定一天完成的任务（包含更早日期创建、当日完成的任务）：
+
+```json
+{
+  "completed_from": "2026-12-20",
+  "completed_to": "2026-12-20"
 }
 ```
 
@@ -69,8 +78,8 @@
 
 ## 验证范围
 
-离线测试覆盖六项工具的注册、参数校验、筛选与分页、数据写入、版本冲突、删除确认及后台调用不弹窗；构建后的 CommonJS 仓库也完成隔离检查。测试均使用内存数据。
+离线测试覆盖六项工具的注册、参数校验、按创建日期/完成日期筛选与分页、数据写入、幂等完成状态更新、版本冲突、删除确认及后台调用不弹窗；打包流程还会对构建后的 CommonJS 产物 `dist/repository.cjs` 做隔离冒烟检查。测试均使用内存数据。
 
-2026-11-12，用户已确认开发者工具可列出六项工具。外部 MCP 客户端通过真实 uTools MCP 服务的读写调用尚未联调。
+开发者工具已确认可列出六项工具声明。外部 MCP 客户端通过真实 uTools MCP 服务的端到端读写调用需在本机启用服务后按上述步骤自行联调确认。
 
 官方资料：[MCP 集成](https://www.u-tools.cn/docs/development/mcp.html)、[工具注册 API](https://www.u-tools.cn/docs/api-reference/ai.html)。

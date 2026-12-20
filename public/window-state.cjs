@@ -64,7 +64,8 @@ function canHide(normal, edge, display, displays) {
 }
 
 function createWindowManager({
-  utools, readState, writeState, readSettings, onError, onAppearance = () => {}, applyWindowsAcrylic,
+  utools, readState, writeState, readSettings, onError, onNotice = onError, onAppearance = () => {}, applyWindowsAcrylic,
+  isDark = () => false,
   every = setInterval, stop = clearInterval, now = () => performance.now(),
   supportsAcrylic = process.platform === 'win32' && Number(os.release().split('.')[2]) >= 22621,
 }) {
@@ -133,8 +134,22 @@ function createWindowManager({
       catch { onError('窗口状态保存失败，下次可能恢复默认位置。任务数据不受影响。') }
     }
   }
+  function isStickyDark() {
+    if (settings?.themeMode === 'dark') return true
+    if (settings?.themeMode === 'light') return false
+    try { return Boolean(isDark()) } catch { return false }
+  }
+  function fallbackBackground() {
+    return isStickyDark() ? '#141824' : '#F8F9FE'
+  }
   async function showStickyWindow(created) {
+    if (created !== win || !exists()) return
     let nativeApplied = false
+    if (supportsAcrylic) {
+      appearance = { acrylic: true, reason: '' }
+      onAppearance(appearance)
+      send('quick-note:appearance', appearance)
+    }
     if (supportsAcrylic && applyWindowsAcrylic && typeof created.setTitle === 'function') {
       // uTools 的窗口 ID 不是 HWND。用临时标题定位尚未显示的快贴。
       const title = `quick-note-${randomUUID().replaceAll('-', '')}`
@@ -150,21 +165,28 @@ function createWindowManager({
     created.showInactive()
 
     if (supportsAcrylic) {
+      let nextAppearance
       try {
         if (!nativeApplied) created.setBackgroundMaterial('acrylic')
         // 显示后设置背景色会触发原生重绘。
         created.setBackgroundColor('#00000000')
-        appearance = {
+        nextAppearance = {
           acrylic: true,
           reason: applyWindowsAcrylic && !nativeApplied ? '系统使用普通毛玻璃，失焦展开时可能显示实色。' : '',
         }
       } catch {
-        try { created.setBackgroundColor('#F8F9FE') } catch { /* 页面会绘制实色背景。 */ }
-        appearance = { acrylic: false, reason: '毛玻璃不可用，已使用实色背景。' }
+        try { created.setBackgroundColor(fallbackBackground()) } catch { /* 页面会绘制实色背景。 */ }
+        nextAppearance = { acrylic: false, reason: '毛玻璃不可用，已使用实色背景。' }
       }
+      if (nextAppearance.acrylic !== appearance.acrylic || nextAppearance.reason !== appearance.reason) {
+        appearance = nextAppearance
+        onAppearance(appearance)
+        send('quick-note:appearance', appearance)
+      }
+    } else {
+      onAppearance(appearance)
+      send('quick-note:appearance', appearance)
     }
-    onAppearance(appearance)
-    send('quick-note:appearance', appearance)
   }
   function restore() {
     motion = null
@@ -258,6 +280,9 @@ function createWindowManager({
   function refreshSettings() {
     settings = readSettings()
     if (!exists() || rejectOpen) return
+    if (!appearance.acrylic && typeof win.setBackgroundColor === 'function') {
+      try { win.setBackgroundColor(fallbackBackground()) } catch { /* 页面会绘制实色背景。 */ }
+    }
     if (!settings.edgeCollapse && dockEdge) {
       dockEdge = null
       restore()
@@ -295,7 +320,7 @@ function createWindowManager({
       dockEdge = settings.edgeCollapse ? nearestEdge(fitted, display.workArea) : null
       if (dockEdge && !canHide(fitted, dockEdge, display, utools.getAllDisplays())) {
         dockEdge = null
-        onError('这条边缘连接其他屏幕或被任务栏占用，快贴保持展开。')
+        onNotice('这条边缘连接其他屏幕或被任务栏占用，快贴保持展开。')
       }
       normal = snap(fitted, display.workArea, dockEdge)
       win.setBounds(normal)
@@ -341,7 +366,7 @@ function createWindowManager({
         minWidth: Math.min(280, display.workArea.width), minHeight: Math.min(240, display.workArea.height),
         maximizable: false, minimizable: false, fullscreenable: false,
         skipTaskbar: true, alwaysOnTop: pinned,
-        backgroundColor: supportsAcrylic ? '#00000000' : '#F8F9FE',
+        backgroundColor: supportsAcrylic ? '#00000000' : fallbackBackground(),
         // Electron 在创建窗口时根据材质选择合成模式。
         ...(supportsAcrylic ? { backgroundMaterial: 'acrylic' } : {}),
         webPreferences: { preload: 'preload.js' },
@@ -359,8 +384,7 @@ function createWindowManager({
         } catch (error) {
           reject(error)
           if (created === win && exists()) {
-            created.close()
-            forgetClosedWindow()
+            try { created.close() } finally { forgetClosedWindow() }
           }
         }
       })
@@ -385,8 +409,7 @@ function createWindowManager({
     close() {
       persist()
       if (!win) return
-      win.close()
-      forgetClosedWindow()
+      try { win.close() } finally { forgetClosedWindow() }
     },
   }
 }

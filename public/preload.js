@@ -6,9 +6,10 @@ const { createRepository } = require('./repository.cjs')
 const { registerTaskTools } = require('./mcp-tools.cjs')
 const config = require('./plugin.json')
 const sticky = new URLSearchParams(window.location.search).get('view') === 'sticky'
-const callbacks = { changed: new Set(), activate: new Set(), error: new Set(), pinned: new Set(), windowState: new Set(), appearance: new Set() }
+const callbacks = { changed: new Set(), activate: new Set(), error: new Set(), notice: new Set(), pinned: new Set(), windowState: new Set(), appearance: new Set() }
 let pendingActivation = false
 let pendingError = ''
+let pendingNotice = ''
 let pinned = true
 let windowState = { phase: 'expanded', edge: null }
 let appearance = { acrylic: false, reason: '' }
@@ -19,6 +20,7 @@ let manager
 function emit(event, value) {
   if (event === 'activate' && !callbacks.activate.size) pendingActivation = true
   if (event === 'error' && !callbacks.error.size) pendingError = value
+  if (event === 'notice' && !callbacks.notice.size) pendingNotice = value
   for (const listener of callbacks[event]) listener(value)
 }
 
@@ -26,6 +28,7 @@ function subscribe(event, listener) {
   callbacks[event].add(listener)
   if (event === 'activate' && pendingActivation) { pendingActivation = false; listener() }
   if (event === 'error' && pendingError) { const error = pendingError; pendingError = ''; listener(error) }
+  if (event === 'notice' && pendingNotice) { const notice = pendingNotice; pendingNotice = ''; listener(notice) }
   return () => callbacks[event].delete(listener)
 }
 
@@ -35,24 +38,63 @@ function report(error) {
   if (!sticky) manager?.send('quick-note:error', message)
 }
 
+function notify(message) {
+  if (!message) return
+  emit('notice', message)
+  if (!sticky) manager?.send('quick-note:notice', message)
+}
+
 const localFile = path.join(utools.getPluginLocalDataPath(), 'window.json')
 function readState() {
   if (!fs.existsSync(localFile)) return {}
   const state = JSON.parse(fs.readFileSync(localFile, 'utf8'))
-  return state && typeof state === 'object' ? state : {}
+  return state && typeof state === 'object' && !Array.isArray(state) ? state : {}
 }
 function writeState(state) {
+  const content = JSON.stringify(state)
+  const tempFile = `${localFile}.tmp`
   fs.mkdirSync(path.dirname(localFile), { recursive: true })
-  fs.writeFileSync(`${localFile}.tmp`, JSON.stringify(state), 'utf8')
-  fs.renameSync(`${localFile}.tmp`, localFile)
+  fs.writeFileSync(tempFile, content, 'utf8')
+  try {
+    fs.renameSync(tempFile, localFile)
+  } catch (error) {
+    if (error?.code !== 'EPERM' && error?.code !== 'EBUSY') {
+      try { fs.unlinkSync?.(tempFile) } catch { /* 保留原始写入错误。 */ }
+      throw error
+    }
+    try {
+      fs.renameSync(tempFile, localFile)
+    } catch (retryError) {
+      if (retryError?.code !== 'EPERM' && retryError?.code !== 'EBUSY') {
+        try { fs.unlinkSync?.(tempFile) } catch { /* 保留原始写入错误。 */ }
+        throw retryError
+      }
+      try {
+        fs.writeFileSync(localFile, content, 'utf8')
+      } finally {
+        try { fs.unlinkSync?.(tempFile) } catch { /* 忽略临时文件清理失败。 */ }
+      }
+    }
+  }
+}
+
+function isSystemDark() {
+  return Boolean(utools.isDarkColors?.() ?? window.matchMedia?.('(prefers-color-scheme: dark)').matches)
 }
 
 const repository = createRepository(utools)
-if (!sticky) manager = createWindowManager({
-  utools, readState, writeState, readSettings: repository.getSettings, onError: report,
-  onAppearance: value => emit('appearance', value),
-  applyWindowsAcrylic: require('./windows-acrylic.cjs').applyWindowsAcrylic,
-})
+if (!sticky) {
+  const windowsAcrylic = require('./windows-acrylic.cjs')
+  manager = createWindowManager({
+    utools, readState, writeState, readSettings: repository.getSettings, onError: report, onNotice: notify,
+    onAppearance: value => emit('appearance', value),
+    applyWindowsAcrylic: windowsAcrylic.applyWindowsAcrylic,
+    isDark: isSystemDark,
+  })
+  if (typeof process !== 'undefined' && process.platform === 'win32' && !process.env?.NODE_TEST_CONTEXT && typeof windowsAcrylic.warmWindowsAcrylic === 'function') {
+    Promise.resolve().then(() => windowsAcrylic.warmWindowsAcrylic()).catch(() => {})
+  }
+}
 if (sticky) {
   try { pinned = readState().pinned !== false } catch { /* 父窗口会报告配置读取错误。 */ }
 }
@@ -102,6 +144,7 @@ ipcRenderer.on('quick-note:changed', refreshData)
 if (sticky) {
   ipcRenderer.on('quick-note:activate', () => emit('activate'))
   ipcRenderer.on('quick-note:error', (_, message) => emit('error', message))
+  ipcRenderer.on('quick-note:notice', (_, message) => emit('notice', message))
   ipcRenderer.on('quick-note:pinned', (_, value) => { pinned = value; emit('pinned', value) })
   ipcRenderer.on('quick-note:window-state', (_, value) => { windowState = value; emit('windowState', value) })
   ipcRenderer.on('quick-note:appearance', (_, value) => { appearance = value; emit('appearance', value) })
@@ -128,7 +171,7 @@ if (sticky) {
     hasEntered = true
     try {
       if (code === 'sticky') return openSticky(request)
-      if (code === 'home' && coldStart && utools.dbStorage.getItem('quick-note/settings')?.autoOpenSticky === true) {
+      if (code === 'home' && coldStart && repository.getSettings().autoOpenSticky) {
         return openSticky(request, true)
       }
       activateMain()
@@ -145,6 +188,8 @@ window.quickNote = {
   onDataChanged: listener => subscribe('changed', listener),
   onActivate: listener => subscribe('activate', listener),
   onError: listener => subscribe('error', listener),
+  onNotice: listener => subscribe('notice', listener),
+  isDark: isSystemDark,
   onPinnedChanged: listener => subscribe('pinned', listener),
   onWindowState: listener => subscribe('windowState', listener),
   getWindowState: () => windowState,

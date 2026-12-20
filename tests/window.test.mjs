@@ -1,8 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
-const { fitBounds, nearestEdge, createWindowManager } = createRequire(import.meta.url)('../public/window-state.cjs')
+const require = createRequire(import.meta.url)
+const { fitBounds, nearestEdge, createWindowManager } = require('../public/window-state.cjs')
+const windowsAcrylic = require('../public/windows-acrylic.cjs')
 const primary = { bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }
 const left = { bounds: { x: -1280, y: 0, width: 1280, height: 720 }, workArea: { x: -1280, y: 0, width: 1280, height: 720 } }
 
@@ -20,7 +23,7 @@ test('缩放和异常配置都限制在工作区内', () => {
   assert.equal(bad.height, 480)
 })
 
-function managerFixture(initial = {}, preferences = {}, supportsAcrylic = true, applyWindowsAcrylic) {
+function managerFixture(initial = {}, preferences = {}, supportsAcrylic = true, applyWindowsAcrylic, extra = {}) {
   let saved = initial
   let saves = 0
   let created = 0
@@ -30,6 +33,7 @@ function managerFixture(initial = {}, preferences = {}, supportsAcrylic = true, 
   let handle
   const errors = []
   const sent = []
+  const events = []
   let focused = 0
   let shownInactive = 0
   let windowOptions
@@ -47,7 +51,10 @@ function managerFixture(initial = {}, preferences = {}, supportsAcrylic = true, 
     createBrowserWindow(url, options, callback) {
       assert.equal(url, 'index.html?view=sticky')
       assert.equal(options.webPreferences.preload, 'preload.js')
-      assert.equal(options.backgroundColor, supportsAcrylic ? '#00000000' : '#F8F9FE')
+      let systemDark = false
+      try { systemDark = Boolean(extra.isDark?.()) } catch { systemDark = false }
+      const expectedDark = controls.settings.themeMode === 'dark' || (controls.settings.themeMode !== 'light' && systemDark)
+      assert.equal(options.backgroundColor, supportsAcrylic ? '#00000000' : (expectedDark ? '#141824' : '#F8F9FE'))
       windowOptions = options
       created++
       load = callback
@@ -77,6 +84,7 @@ function managerFixture(initial = {}, preferences = {}, supportsAcrylic = true, 
         setBackgroundColor(value) {
           background = value
           backgroundSetAfterShow = shownInactive > 0
+          events.push(['background', value])
         },
         setResizable: () => assert.fail('动画不能切换缩放属性'),
         setMinimumSize() {},
@@ -85,10 +93,15 @@ function managerFixture(initial = {}, preferences = {}, supportsAcrylic = true, 
         isAlwaysOnTop: () => pinned,
         setAlwaysOnTop: value => { pinned = value },
         show() {},
-        showInactive() { shownInactive++ },
+        showInactive() { shownInactive++; events.push(['showInactive']) },
         focus() { focused++ },
         close() { destroyed = true },
-        webContents: { send: (...values) => sent.push(values) },
+        webContents: {
+          send: (...values) => {
+            sent.push(values)
+            if (values[0] === 'quick-note:appearance') events.push(['appearance', values[1]])
+          },
+        },
       }
       if (controls.missingMaterial) delete handle.setBackgroundMaterial
       return handle
@@ -100,13 +113,16 @@ function managerFixture(initial = {}, preferences = {}, supportsAcrylic = true, 
     writeState: value => { saved = value; saves++ },
     readSettings: () => controls.settings,
     onError: value => errors.push(value),
+    ...(Object.hasOwn(extra, 'onNotice') ? { onNotice: extra.onNotice } : {}),
+    ...(Object.hasOwn(extra, 'onAppearance') ? { onAppearance: extra.onAppearance } : {}),
+    ...(Object.hasOwn(extra, 'isDark') ? { isDark: extra.isDark } : {}),
     every(callback, delay) { const timer = { callback, delay }; timers.add(timer); return timer },
     stop: timer => timers.delete(timer),
     now: () => clock,
     supportsAcrylic,
     applyWindowsAcrylic,
   })
-  return { manager, controls, errors, sent, load: () => load(), tick: () => [...timers].find(timer => timer.delay === 1000)?.callback(),
+  return { manager, controls, errors, sent, events, load: () => load(), tick: () => [...timers].find(timer => timer.delay === 1000)?.callback(),
     advance(ms) { clock += ms; [...timers].filter(timer => timer.delay < 1000).forEach(timer => timer.callback()) },
     view: () => sent.findLast(([channel]) => channel === 'quick-note:window-state')?.[1],
     stats: () => ({ saved, saves, created, focused, shownInactive, handle, windowOptions, material, background, backgroundSetAfterShow, ignored, materialChanges, intervals: [...timers].map(timer => timer.delay) }) }
@@ -570,4 +586,151 @@ test('拖过右侧边界后仍能识别停靠，鼠标在吸附后落到外侧�
   finish(f)
   assert.equal(f.stats().handle.getBounds().x, 1916)
 })
+
+test('支持毛玻璃时在首次显示前先发送透明外观通知避免首帧闪白，回退或失败后再更新', async () => {
+  const nativeAppearances = []
+  const nativeFixture = managerFixture({}, {}, true, async () => true, {
+    onAppearance: value => nativeAppearances.push(value),
+  })
+  let ready = nativeFixture.manager.open()
+  nativeFixture.load()
+  await ready
+  assert.deepEqual(nativeFixture.events, [
+    ['appearance', { acrylic: true, reason: '' }],
+    ['showInactive'],
+    ['background', '#00000000'],
+  ])
+  assert.deepEqual(nativeAppearances, [{ acrylic: true, reason: '' }])
+
+  const fallbackAppearances = []
+  const fallbackFixture = managerFixture({}, {}, true, async () => false, {
+    onAppearance: value => fallbackAppearances.push(value),
+  })
+  ready = fallbackFixture.manager.open()
+  fallbackFixture.load()
+  await ready
+  assert.deepEqual(fallbackFixture.events, [
+    ['appearance', { acrylic: true, reason: '' }],
+    ['showInactive'],
+    ['background', '#00000000'],
+    ['appearance', { acrylic: true, reason: '系统使用普通毛玻璃，失焦展开时可能显示实色。' }],
+  ])
+  assert.equal(fallbackAppearances.length, 2)
+
+  const failFixture = managerFixture({}, {}, true, undefined, { isDark: () => true })
+  failFixture.controls.failMaterial = true
+  ready = failFixture.manager.open()
+  failFixture.load()
+  await ready
+  assert.deepEqual(failFixture.events, [
+    ['appearance', { acrylic: true, reason: '' }],
+    ['showInactive'],
+    ['background', '#141824'],
+    ['appearance', { acrylic: false, reason: '毛玻璃不可用，已使用实色背景。' }],
+  ])
+})
+
+test('配置 onNotice 时停靠受阻仅触发提示回调，不进入错误通道', async () => {
+  const notices = []
+  const f = managerFixture({}, { edgeCollapse: true }, true, undefined, {
+    onNotice: value => notices.push(value),
+  })
+  const ready = f.manager.open()
+  f.load()
+  await ready
+  f.controls.displays.push(left)
+  dock(f, { x: -340, y: 100, width: 340, height: 480 })
+  assert.equal(f.view().edge, null)
+  assert.deepEqual(f.errors, [])
+  assert.equal(notices.length, 1)
+  assert.match(notices[0], /其他屏幕|任务栏/)
+})
+
+test('深色模式下不支持毛玻璃或材质失败均使用深色回退背景', async () => {
+  const unsupported = managerFixture({}, {}, false, undefined, { isDark: () => true })
+  let ready = unsupported.manager.open()
+  unsupported.load()
+  await ready
+  assert.equal(unsupported.stats().windowOptions.backgroundColor, '#141824')
+  assert.equal(unsupported.manager.getAppearance().acrylic, false)
+
+  const failed = managerFixture({}, {}, true, undefined, { isDark: () => true })
+  failed.controls.failMaterial = true
+  ready = failed.manager.open()
+  failed.load()
+  await ready
+  assert.equal(failed.stats().background, '#141824')
+  assert.equal(failed.manager.getAppearance().acrylic, false)
+})
+
+test('win.close() 抛错时仍清理所有计时器和窗口状态，允许重新打开', async () => {
+  const f = await opened({}, { edgeCollapse: true })
+  dock(f, { x: 400, y: 0, width: 340, height: 480 })
+  leave(f)
+  assert.deepEqual(f.stats().intervals, [1000, 16])
+  f.stats().handle.close = () => { throw new Error('关闭失败') }
+  assert.throws(() => f.manager.close(), /关闭失败/)
+  assert.deepEqual(f.stats().intervals, [])
+  const ready = f.manager.open()
+  f.load()
+  await ready
+  assert.equal(f.stats().created, 2)
+})
+
+test('themeMode 显式深浅色优先于系统深色，且实色降级窗口支持运行期切换背景色', async () => {
+  const forcedDark = managerFixture({}, { themeMode: 'dark' }, false, undefined, { isDark: () => false })
+  let ready = forcedDark.manager.open()
+  forcedDark.load()
+  await ready
+  assert.equal(forcedDark.stats().windowOptions.backgroundColor, '#141824')
+  forcedDark.controls.settings = { edgeCollapse: false, themeMode: 'light' }
+  forcedDark.manager.refreshSettings()
+  assert.equal(forcedDark.stats().background, '#F8F9FE')
+
+  const forcedLight = managerFixture({}, { themeMode: 'light' }, false, undefined, { isDark: () => true })
+  ready = forcedLight.manager.open()
+  forcedLight.load()
+  await ready
+  assert.equal(forcedLight.stats().windowOptions.backgroundColor, '#F8F9FE')
+  forcedLight.controls.settings = { edgeCollapse: false, themeMode: 'system' }
+  forcedLight.manager.refreshSettings()
+  assert.equal(forcedLight.stats().background, '#141824')
+
+  const failedForcedDark = managerFixture({}, { themeMode: 'dark' }, true, undefined, { isDark: () => false })
+  failedForcedDark.controls.failMaterial = true
+  ready = failedForcedDark.manager.open()
+  failedForcedDark.load()
+  await ready
+  assert.equal(failedForcedDark.stats().background, '#141824')
+
+  const failedForcedLight = managerFixture({}, { themeMode: 'light' }, true, undefined, { isDark: () => true })
+  failedForcedLight.controls.failMaterial = true
+  ready = failedForcedLight.manager.open()
+  failedForcedLight.load()
+  await ready
+  assert.equal(failedForcedLight.stats().background, '#F8F9FE')
+
+  const throwingIsDark = managerFixture({}, { themeMode: 'system' }, false, undefined, {
+    isDark() { throw new Error('theme unavailable') },
+  })
+  ready = throwingIsDark.manager.open()
+  throwingIsDark.load()
+  await ready
+  assert.equal(throwingIsDark.stats().windowOptions.backgroundColor, '#F8F9FE')
+})
+
+test('windows-acrylic 重置 DWM 边距、显式启用 Win11 圆角并使用 Flags=0 中性 ABGR 材质', async () => {
+  const source = readFileSync(new URL('../public/windows-acrylic.cjs', import.meta.url), 'utf8')
+  assert.match(source, /DwmExtendFrameIntoClientArea/)
+  assert.match(source, /WindowCornerPreference\s*=\s*33/)
+  assert.match(source, /RoundCorners\s*=\s*2/)
+  assert.match(source, /Flags\s*=\s*0\s*,\s*Color\s*=\s*0x0[12]fef9f8/i)
+  assert.equal(source.includes('0x4080a0c0'), false)
+  assert.equal(/Flags\s*=\s*2/.test(source), false)
+  assert.equal(typeof windowsAcrylic.warmWindowsAcrylic, 'function')
+  assert.equal(await windowsAcrylic.applyWindowsAcrylic('invalid-title'), false)
+  assert.equal(await windowsAcrylic.applyWindowsAcrylic(''), false)
+  assert.equal(await windowsAcrylic.applyWindowsAcrylic(null), false)
+})
+
 

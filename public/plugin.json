@@ -15,13 +15,15 @@
   ],
   "tools": {
     "list_tasks": {
-      "description": "查询快记待办，可按创建日期、完成状态、关键词筛选。按创建日倒序、日内创建时间正序返回，包含完整文本、_id 和 _rev。created_from/created_to 是创建时记录的本地日期；完成日期不改变分组。默认返回最多 50 条，可用 next_offset 继续查询。后台执行，不打开窗口。",
+      "description": "查询快记待办，可按创建日期、完成日期、完成状态、关键词筛选。按创建日倒序、日内创建时间正序返回，包含完整文本、_id 和 _rev。created_from/created_to 按创建本地日期筛选，completed_from/completed_to 按完成本地日期筛选（提供任一时仅返回已完成任务）；完成日期不改变分组。默认返回最多 50 条，可用 next_offset 继续查询。后台执行，不打开窗口。",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "created_from": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "创建日期起始值（含），YYYY-MM-DD。" },
           "created_to": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "创建日期结束值（含），YYYY-MM-DD。" },
+          "completed_from": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "完成日期起始值（含，本地日期），YYYY-MM-DD；提供时仅返回已完成任务。" },
+          "completed_to": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "完成日期结束值（含，本地日期），YYYY-MM-DD；提供时仅返回已完成任务。" },
           "status": { "type": "string", "enum": ["all", "pending", "completed"], "default": "all" },
           "keyword": { "type": "string", "description": "在任务文本中查找的关键词，不区分英文大小写。" },
           "offset": { "type": "integer", "minimum": 0, "default": 0 },

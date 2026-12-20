@@ -1,3 +1,5 @@
+import { localDay } from '../src/domain.js'
+
 // 仅由浏览器自检注入；不会进入 dist，也不接触 uTools 的真实数据。
 export function installBrowserHost(seed) {
   const key = 'quick-note-browser-test'
@@ -6,6 +8,7 @@ export function installBrowserHost(seed) {
   const windows = new Set()
   const appearances = new Set()
   const errors = new Set()
+  const notices = new Set()
   let pinned = true
   let windowState = { phase: 'expanded', edge: null }
   let appearance = { acrylic: true, reason: '' }
@@ -32,12 +35,14 @@ export function installBrowserHost(seed) {
     failNext: false,
     failSettingsNext: false,
     reportError: message => errors.forEach(callback => callback(message)),
+    reportNotice: message => notices.forEach(callback => callback(message)),
     getState: read,
     reset(docs) { write({ docs, settings: null, revision: 2000 }); changes.forEach(callback => callback()) },
     notify: () => changes.forEach(callback => callback()),
     windowEvents: [],
     taskReads: 0,
     interaction: null,
+    hostDark: null,
     dock(edge) { clearTimeout(animationTimer); publishWindow({ edge, phase: 'expanded' }) },
     collapse(edge) { clearTimeout(animationTimer); publishWindow({ edge, phase: 'collapsed' }) },
     setAppearance(value) { appearance = value; appearances.forEach(callback => callback(value)) },
@@ -79,6 +84,8 @@ export function installBrowserHost(seed) {
     onDataChanged(callback) { changes.add(callback); return () => changes.delete(callback) },
     onActivate: () => () => {},
     onError(callback) { errors.add(callback); return () => errors.delete(callback) },
+    onNotice(callback) { notices.add(callback); return () => notices.delete(callback) },
+    isDark: () => window.testHost.hostDark ?? window.matchMedia('(prefers-color-scheme: dark)').matches,
     onPinnedChanged(callback) { pins.add(callback); return () => pins.delete(callback) },
     onWindowState(callback) { windows.add(callback); return () => windows.delete(callback) },
     getWindowState: () => windowState,
@@ -115,7 +122,7 @@ export function exampleTasks() {
       _rev: '1-test',
       text,
       createdAt: date.getTime(),
-      createdDay: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`,
+      createdDay: localDay(date),
       completedAt: completed ? Math.min(date.getTime(), Date.now() - 6000) : null,
     }
   }
